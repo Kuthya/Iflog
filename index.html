@@ -360,7 +360,8 @@ async function supaUpsertParcel(parcel) {
   try {
     await supabaseClient.from('parcels').upsert({
       tracking_number: parcel.tracking,
-      agency_name: parcel.agencyName || null,
+      agency_id: parcel.agencyId || (state.session && state.session.agencyId) || null,
+      agency_name: parcel.agencyName || (state.session && state.session.agencyName) || null,
       owner_name: parcel.ownerName,
       whatsapp: parcel.whatsapp,
       destination: parcel.destination,
@@ -399,344 +400,32 @@ const PARCEL_STATUSES = [
 ];
 
 const defaultData = {
-  theme: 'light', // 'light' | 'dark'
-  session: null, // null | { role: 'client'|'forwarder', name, agencyName?, whatsapp }
-  authStep: 'choose', // 'choose' | 'client_form' | 'forwarder_form'
-  authMode: 'register', // 'register' | 'login'
+  theme: 'light',
+  session: null,
+  authStep: 'choose',
   authSlide: 0,
   showPwd: false,
+  authMode: 'login',
+  accounts: [],
   tab: 'home',
-  offline: false,
   scanOp: 'reception_chine',
+  offline: false,
   cameraActive: false,
-  accounts: [
-    { role: 'client', name: 'Jean Kalonda', whatsapp: '+243 811 223 344', password: '1234' },
-    { role: 'forwarder', name: 'David Nzuzi', agencyName: 'Kivu-China Express', whatsapp: '+243 812 345 678', password: '1234' }
-  ],
-  selectedAgencyId: 'ag-1',
-  favoriteAgencies: ['ag-1'],
-  myIflogTab: 'favorites', // 'favorites' | 'pending_review' | 'history' | 'profile'
-  agencySubTab: 'warehouses', // 'warehouses' | 'rates' | 'walogs'
-  fwdParcelQuery: '',
-  fwdParcelStatus: 'all',
-  clientProfile: { city: 'Kinshasa', country: 'RDC', email: '' },
+  selectedAgencyId: null,
   mpFilters: { query: '', city: 'all', mode: 'all', verifiedOnly: false },
-  agencies: [
-    {
-      id: 'ag-1',
-      name: 'Kivu-China Express',
-      code: 'KC',
-      color: 'bg-[#0f2532]',
-      country: 'RDC',
-      city: 'Kinshasa',
-      countriesServed: ['RDC', 'Chine'],
-      citiesServed: ['Kinshasa', 'Beni', 'Lubumbashi', 'Guangzhou', 'Yiwu'],
-      routes: ['Guangzhou → Kinshasa', 'Guangzhou → Beni', 'Yiwu → Lubumbashi'],
-      modes: ['Aérien', 'Maritime'],
-      delays: 'Aérien : 12-14 j · Express : 3-7 j · Maritime : 45-60 j',
-      priceRange: '19 $/kg · 22 $/kg · 450 $/CBM',
-      rateCards: {
-        airNormal: { delay: '12 - 14 jours', price: '19 $/kg' },
-        airExpress: { delay: '3 - 7 jours', price: '22 $/kg' },
-        sea: { delay: '45 - 60 jours', price: '450 $/CBM' }
-      },
-      reviewsList: [
-        { author: 'Marie Mwamba', rating: 5, date: '12 déc. 2026', text: 'Colis reçu en 6 jours via aérien express. Notifications WhatsApp très claires à chaque scan.' },
-        { author: 'Patrick Katembo', rating: 5, date: '02 déc. 2026', text: 'Adresse en chinois super pratique pour mon fournisseur 1688, aucun retard.' },
-        { author: 'Dieudonné Ilunga', rating: 4, date: '25 nov. 2026', text: 'Tarif transparent et équipe réactive à Kinshasa.' }
-      ],
-      rating: 4.8,
-      reviews: 124,
-      parcelsHandled: 3420,
-      deliveryRate: '97%',
-      verified: true,
-      whatsapp: '+243 812 345 678',
-      desc: 'Spécialiste fret aérien et maritime Chine → RDC avec suivi transparent par scan et alertes WhatsApp.'
-    },
-    {
-      id: 'ag-2',
-      name: 'CongoBridge Logistics',
-      code: 'CB',
-      color: 'bg-[#ee813c]',
-      country: 'RDC',
-      city: 'Lubumbashi',
-      countriesServed: ['RDC', 'Chine', 'Dubaï'],
-      citiesServed: ['Lubumbashi', 'Kinshasa', 'Goma', 'Guangzhou', 'Dubaï'],
-      routes: ['Guangzhou → Lubumbashi', 'Yiwu → Kinshasa', 'Dubaï → Goma'],
-      modes: ['Maritime', 'Aérien'],
-      delays: 'Aérien : 10-14 j · Express : 4-8 j · Maritime : 50-60 j',
-      priceRange: '18 $/kg · 23 $/kg · 420 $/CBM',
-      rateCards: {
-        airNormal: { delay: '10 - 14 jours', price: '18 $/kg' },
-        airExpress: { delay: '4 - 8 jours', price: '23 $/kg' },
-        sea: { delay: '50 - 60 jours', price: '420 $/CBM' }
-      },
-      reviewsList: [
-        { author: 'Chantal Mulenga', rating: 5, date: '08 déc. 2026', text: 'Excellent suivi maritime jusqu’à Lubumbashi.' },
-        { author: 'Eric Tshisekedi', rating: 4, date: '29 nov. 2026', text: 'Bon rapport qualité/prix pour le groupage LCL.' }
-      ],
-      rating: 4.6,
-      reviews: 78,
-      parcelsHandled: 1890,
-      deliveryRate: '95%',
-      verified: true,
-      whatsapp: '+243 998 441 200',
-      desc: 'Groupage LCL maritime et consolidation multi-fournisseurs depuis la Chine et Dubaï vers la RDC.'
-    },
-    {
-      id: 'ag-3',
-      name: 'Horizon Cargo SARL',
-      code: 'HC',
-      color: 'bg-slate-600',
-      country: 'RDC',
-      city: 'Beni',
-      countriesServed: ['RDC', 'Ouganda', 'Chine'],
-      citiesServed: ['Beni', 'Butembo', 'Goma', 'Kampala', 'Guangzhou'],
-      routes: ['Guangzhou → Beni', 'Guangzhou → Goma', 'Guangzhou → Kampala'],
-      modes: ['Aérien'],
-      delays: 'Aérien : 12-15 j · Express : 5-8 j',
-      priceRange: '17 $/kg · 21 $/kg',
-      rateCards: {
-        airNormal: { delay: '12 - 15 jours', price: '17 $/kg' },
-        airExpress: { delay: '5 - 8 jours', price: '21 $/kg' },
-        sea: { delay: 'Non proposé', price: '-' }
-      },
-      reviewsList: [
-        { author: 'Aline Kasereka', rating: 4, date: '04 déc. 2026', text: 'Pratique pour la livraison directe à Beni.' }
-      ],
-      rating: 4.3,
-      reviews: 19,
-      parcelsHandled: 410,
-      deliveryRate: '92%',
-      verified: false,
-      whatsapp: '+243 975 110 889',
-      desc: 'Agence de fret aérien dédiée aux commerçants de l’Est de la RDC (Beni, Butembo, Goma) et Ouganda.'
-    },
-    {
-      id: 'ag-4',
-      name: 'Atlas Global Freight',
-      code: 'AG',
-      color: 'bg-emerald-700',
-      country: 'Émirats Arabes Unis',
-      city: 'Dubaï',
-      countriesServed: ['Dubaï', 'RDC', 'Kenya', 'Chine'],
-      citiesServed: ['Dubaï', 'Nairobi', 'Kinshasa', 'Lubumbashi', 'Guangzhou'],
-      routes: ['Dubaï → Kinshasa', 'Guangzhou → Nairobi', 'Dubaï → Lubumbashi'],
-      modes: ['Aérien', 'Maritime'],
-      delays: 'Aérien : 8-10 j · Express : 3-5 j · Maritime : 35-45 j',
-      priceRange: '15 $/kg · 20 $/kg · 390 $/CBM',
-      rateCards: {
-        airNormal: { delay: '8 - 10 jours', price: '15 $/kg' },
-        airExpress: { delay: '3 - 5 jours', price: '20 $/kg' },
-        sea: { delay: '35 - 45 jours', price: '390 $/CBM' }
-      },
-      reviewsList: [
-        { author: 'Samuel Kabila', rating: 5, date: '10 déc. 2026', text: 'Très rapide depuis Dubaï vers Kinshasa, dédouanement fluide.' }
-      ],
-      rating: 4.7,
-      reviews: 95,
-      parcelsHandled: 2640,
-      deliveryRate: '96%',
-      verified: true,
-      whatsapp: '+971 50 442 8890',
-      desc: 'Corridor rapide Dubaï & Chine vers l’Afrique Centrale et de l’Est avec dédouanement prioritaire.'
-    }
-  ],
-  reservations: [
-    {
-      id: 'RES-2026-041',
-      clientName: 'Jean Kalonda',
-      trackingNumber: 'SF202604100CN',
-      whatsapp: '+243 811 223 344',
-      origin: 'Guangzhou, Chine',
-      destination: 'Kinshasa, RDC',
-      mode: 'Aérien',
-      description: 'Chargeurs USB-C & écouteurs',
-      weight: 18.5,
-      status: 'Acceptée',
-      date: '2026-12-18'
-    },
-    {
-      id: 'RES-2026-039',
-      clientName: 'Jean Kalonda',
-      trackingNumber: 'YT882341092CN',
-      whatsapp: '+243 811 223 344',
-      origin: 'Yiwu, Chine',
-      destination: 'Kinshasa, RDC',
-      mode: 'Maritime',
-      description: 'Lots textiles coton',
-      weight: 85,
-      status: 'Acceptée',
-      date: '2026-12-14'
-    }
-  ],
-  parcels: [
-    {
-      tracking: 'SF1098234401CN',
-      ownerName: 'Jean Kalonda',
-      whatsapp: '+243 811 223 344',
-      hasAccount: true,
-      description: 'Écrans LCD smartphones',
-      origin: 'Guangzhou, Chine',
-      destination: 'Kinshasa, RDC',
-      mode: 'Aérien',
-      weight: 6.4,
-      status: 'Prêt pour retrait',
-      history: [
-        { step: "Reçu à l'entrepôt en Chine", time: '08 déc. · 09:40' },
-        { step: 'Chargé pour expédition', time: '10 déc. · 15:20' },
-        { step: 'Expédié', time: '11 déc. · 04:10' },
-        { step: 'Prêt pour retrait', time: '19 déc. · 10:15' }
-      ],
-      incidents: []
-    },
-    {
-      tracking: 'YT882341092CN',
-      ownerName: 'Jean Kalonda',
-      whatsapp: '+243 811 223 344',
-      hasAccount: true,
-      description: 'Lots textiles coton (carton 1/4)',
-      origin: 'Yiwu, Chine',
-      destination: 'Kinshasa, RDC',
-      mode: 'Maritime',
-      weight: 22.0,
-      status: 'Chargé pour expédition',
-      history: [
-        { step: "Reçu à l'entrepôt en Chine", time: '15 déc. · 14:12' },
-        { step: 'Chargé pour expédition', time: '18 déc. · 16:40' }
-      ],
-      incidents: [
-        { reason: 'Documents manquants', desc: 'Facture commerciale fournisseur attendue.', resolved: false }
-      ]
-    },
-    {
-      tracking: 'ZTO554412008CN',
-      ownerName: 'Eric Paluku (sans compte)',
-      whatsapp: '+243 970 556 677',
-      hasAccount: false,
-      description: 'Outillage électrique léger',
-      origin: 'Guangzhou, Chine',
-      destination: 'Beni, RDC',
-      mode: 'Aérien',
-      weight: 9.2,
-      status: "Reçu à l'entrepôt en Chine",
-      history: [
-        { step: "Reçu à l'entrepôt en Chine", time: '19 déc. · 08:20' }
-      ],
-      incidents: []
-    },
-    {
-      tracking: 'JD331990441CN',
-      agencyId: 'ag-1',
-      ownerName: 'Jean Kalonda',
-      whatsapp: '+243 811 223 344',
-      hasAccount: true,
-      description: 'Accessoires électroniques livrés',
-      origin: 'Guangzhou, Chine',
-      destination: 'Kinshasa, RDC',
-      mode: 'Aérien',
-      weight: 4.5,
-      status: 'Livré',
-      reviewed: false,
-      history: [
-        { step: "Reçu à l'entrepôt en Chine", time: '01 déc. · 11:00' },
-        { step: 'Expédié', time: '04 déc. · 02:00' },
-        { step: 'Livré', time: '10 déc. · 16:45' }
-      ],
-      incidents: []
-    }
-  ],
-  warehouses: [
-    {
-      name: 'Entrepôt Guangzhou Baiyun',
-      tag: 'Aérien & Maritime',
-      address: 'Building B, Room 108, Sanyuanli Logistics Park, Baiyun, Guangzhou',
-      cn: '广东省广州市白云区三元里物流园B栋108号 (收件人: KC-IFLOG)',
-      phone: '+86 138 0013 8800',
-      recipient: 'Chen Wei / KC-IFLOG',
-      active: true
-    },
-    {
-      name: 'Entrepôt Yiwu Futian',
-      tag: 'Consolidation 1688',
-      address: 'Gate 4, Unit 22, International Trade Logistics Hub, Yiwu',
-      cn: '浙江省金华市义乌市福田街道国际商贸物流中心4号门22室 (KC)',
-      phone: '+86 139 5790 2211',
-      recipient: 'Lin Tao / KC-YIWU',
-      active: true
-    }
-  ],
+  favoriteAgencies: [],
+  myIflogTab: 'favorites',
+  clientProfile: { city: '', country: '', email: '', bio: '', avatarId: null, avatarPhoto: null },
+  agencySubTab: 'warehouses',
+  parcelFilter: { query: '', status: 'all' },
+  agencies: [],
+  reservations: [],
+  parcels: [],
+  warehouses: [],
   scanQueue: [],
   waLogs: [],
   highlightId: null,
-  notifications: [
-    {
-      id: 'n-c-1',
-      role: 'client',
-      title: 'Colis reçu & prêt pour retrait',
-      body: 'Votre colis SF1098234401CN (Kivu-China Express) est prêt pour retrait à Kinshasa.',
-      time: 'Il y a 15 min',
-      read: false,
-      icon: 'package-check',
-      tone: 'emerald',
-      action: { type: 'parcel', tracking: 'SF1098234401CN' }
-    },
-    {
-      id: 'n-c-2',
-      role: 'client',
-      title: 'Alerte sur votre colis YT882341092CN',
-      body: 'Un incident a été signalé lors du chargement. Touchez pour voir le détail.',
-      time: 'Il y a 2 h',
-      read: false,
-      icon: 'alert-triangle',
-      tone: 'rose',
-      action: { type: 'parcel', tracking: 'YT882341092CN' }
-    },
-    {
-      id: 'n-c-3',
-      role: 'client',
-      title: 'Évaluez Kivu-China Express',
-      body: 'Votre colis JD331990441CN a été livré. Partagez votre avis pour aider la communauté.',
-      time: 'Hier',
-      read: false,
-      icon: 'star',
-      tone: 'orange',
-      action: { type: 'reviews' }
-    },
-    {
-      id: 'n-f-1',
-      role: 'forwarder',
-      title: 'Nouvelle réservation reçue',
-      body: 'Jean Kalonda a réservé le colis SF202604100CN (Aérien). Touchez pour valider.',
-      time: 'Il y a 10 min',
-      read: false,
-      icon: 'calendar-plus',
-      tone: 'orange',
-      action: { type: 'reservation', id: 'RES-2026-041' }
-    },
-    {
-      id: 'n-f-2',
-      role: 'forwarder',
-      title: 'Colis reçu à l’entrepôt Chine',
-      body: 'Le colis ZTO554412008CN a bien été réceptionné à Guangzhou Baiyun.',
-      time: 'Il y a 1 h',
-      read: false,
-      icon: 'warehouse',
-      tone: 'sky',
-      action: { type: 'parcel', tracking: 'ZTO554412008CN' }
-    },
-    {
-      id: 'n-f-3',
-      role: 'forwarder',
-      title: 'Incident actif à traiter',
-      body: 'Colis YT882341092CN : emballage humide signalé au chargement.',
-      time: 'Hier',
-      read: true,
-      icon: 'alert-triangle',
-      tone: 'rose',
-      action: { type: 'parcel', tracking: 'YT882341092CN' }
-    }
-  ]
+  notifications: []
 };
 
 let state = loadState();
@@ -745,7 +434,7 @@ let barcodeTimer = null;
 
 function loadState() {
   try {
-    const raw = localStorage.getItem('iflog_mobile_v3');
+    const raw = localStorage.getItem('iflog_live_v1');
     if (raw) {
       const parsed = JSON.parse(raw);
       return {
@@ -777,7 +466,7 @@ function loadState() {
   return JSON.parse(JSON.stringify(defaultData));
 }
 function saveState() {
-  try { localStorage.setItem('iflog_mobile_v3', JSON.stringify(state)); } catch (e) {}
+  try { localStorage.setItem('iflog_live_v1', JSON.stringify(state)); } catch (e) {}
 }
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
@@ -1473,87 +1162,369 @@ function renderAuthScreen() {
           <button onclick="state.authMode='register'; renderAll();" class="py-2.5 rounded-xl text-xs font-bold transition ${isReg ? 'bg-[#0f2532] text-white shadow-sm' : 'text-slate-500'}">Inscription</button>
         </div>
 
-        <form onsubmit="submitAuth(event, '${isClient ? 'client' : 'forwarder'}')" class="space-y-3.5 text-xs">
+        <form onsubmit="submitAuth(event, '${isClient ? 'client' : 'forwarder'}')" class="space-y-3 text-xs">
           ${isReg && !isClient ? `
             <div>
-              <label class="font-bold text-[#0f2532] block mb-1.5">Nom de l'agence</label>
+              <label class="font-bold text-[#0f2532] block mb-1">Nom de l'agence</label>
               <div class="relative">
                 <i data-lucide="building-2" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-                <input name="agencyName" required placeholder="ex: Kivu-China Express" class="w-full pl-10 pr-3.5 py-3 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+                <input name="agencyName" required placeholder="ex: Kivu-China Express" class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+              </div>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <div>
+                <label class="font-bold text-[#0f2532] block mb-1">Ville</label>
+                <input name="city" required placeholder="ex: Kinshasa" class="w-full px-3 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none transition" />
+              </div>
+              <div>
+                <label class="font-bold text-[#0f2532] block mb-1">Pays</label>
+                <input name="country" required placeholder="ex: RDC" class="w-full px-3 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none transition" />
               </div>
             </div>` : ''}
 
           ${isReg ? `
             <div>
-              <label class="font-bold text-[#0f2532] block mb-1.5">${isClient ? 'Nom complet' : 'Nom du responsable'}</label>
+              <label class="font-bold text-[#0f2532] block mb-1">${isClient ? 'Nom complet' : 'Nom du responsable'}</label>
               <div class="relative">
                 <i data-lucide="user" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-                <input name="name" required placeholder="ex: ${isClient ? 'Jean Kalonda' : 'David Nzuzi'}" class="w-full pl-10 pr-3.5 py-3 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+                <input name="name" required placeholder="${isClient ? 'Votre nom complet' : 'Nom du responsable'}" class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+              </div>
+            </div>
+            <div>
+              <label class="font-bold text-[#0f2532] block mb-1">Numéro WhatsApp</label>
+              <div class="relative">
+                <i data-lucide="phone" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+                <input name="whatsapp" required placeholder="+243 ..." class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-mono font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
               </div>
             </div>` : ''}
 
           <div>
-            <label class="font-bold text-[#0f2532] block mb-1.5">Numéro WhatsApp</label>
+            <label class="font-bold text-[#0f2532] block mb-1">Adresse e-mail</label>
             <div class="relative">
-              <i data-lucide="phone" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-              <input name="whatsapp" required value="${isClient ? '+243 811 223 344' : '+243 812 345 678'}" placeholder="+243..." class="w-full pl-10 pr-3.5 py-3 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-mono font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+              <i data-lucide="mail" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+              <input name="email" type="email" required placeholder="vous@exemple.com" class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
             </div>
           </div>
 
           <div>
-            <label class="font-bold text-[#0f2532] block mb-1.5">Mot de passe</label>
+            <label class="font-bold text-[#0f2532] block mb-1">Mot de passe</label>
             <div class="relative">
               <i data-lucide="lock" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-              <input id="auth-pwd" name="password" type="${state.showPwd ? 'text' : 'password'}" required value="1234" class="w-full pl-10 pr-10 py-3 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+              <input id="auth-pwd" name="password" type="${state.showPwd ? 'text' : 'password'}" minlength="6" required placeholder="Minimum 6 caractères" class="w-full pl-10 pr-10 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
               <button type="button" onclick="state.showPwd=!state.showPwd; const inp=document.getElementById('auth-pwd'); if(inp) inp.type=state.showPwd?'text':'password'; this.innerHTML='<i data-lucide=\''+(state.showPwd?'eye-off':'eye')+'\' class=\'w-4 h-4\'></i>'; if(window.lucide) lucide.createIcons();" class="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-[#0f2532]" aria-label="Afficher mot de passe">
                 <i data-lucide="${state.showPwd ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>
               </button>
             </div>
           </div>
 
-          <button type="submit" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-display font-bold text-sm shadow-lg shadow-[#ee813c]/25 active:scale-[0.98] transition mt-2">
+          <button id="auth-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-display font-bold text-sm shadow-lg shadow-[#ee813c]/25 active:scale-[0.98] transition mt-2">
             ${isReg ? 'Créer mon compte' : 'Accéder à mon espace'}
           </button>
         </form>
       </div>
 
-      <div class="relative text-center text-[11px] text-slate-500 pt-3">
-        Accès démo prérempli · mot de passe <span class="font-mono text-[#ee813c] font-bold">1234</span>
+      <div class="relative text-center text-[11px] text-slate-500 pt-3 flex items-center justify-center gap-1.5">
+        <span class="w-1.5 h-1.5 rounded-full ${supabaseReady ? 'bg-emerald-500' : 'bg-amber-500'}"></span>
+        ${supabaseReady ? 'Connexion sécurisée Supabase active' : 'Hors connexion Supabase'}
       </div>
     </div>`;
 }
 
-function submitAuth(e, role) {
+let supaRealtimeChannel = null;
+
+async function loadLiveSupabaseData() {
+  if (!supabaseReady || !supabaseClient || !state.session) return;
+  try {
+    // 1. Agencies + warehouses + reviews
+    const { data: agRows } = await supabaseClient.from('agencies').select('*').order('created_at', { ascending: false });
+    const { data: whRows } = await supabaseClient.from('warehouses').select('*').order('created_at', { ascending: false });
+    const { data: revRows } = await supabaseClient.from('reviews').select('*').order('created_at', { ascending: false });
+
+    const agColors = ['bg-[#0f2532]', 'bg-[#ee813c]', 'bg-emerald-600', 'bg-sky-700'];
+    state.agencies = (agRows || []).map((a, i) => {
+      const aRevs = (revRows || []).filter(r => r.agency_id === a.id);
+      const avg = aRevs.length ? (aRevs.reduce((s, r) => s + (r.rating || 5), 0) / aRevs.length).toFixed(1) : '5.0';
+      return {
+        id: a.id,
+        ownerId: a.owner_id,
+        code: initials(a.name),
+        color: agColors[i % agColors.length],
+        name: a.name,
+        city: a.city,
+        country: a.country,
+        whatsapp: a.whatsapp,
+        verified: !!a.verified,
+        rating: Number(avg),
+        reviews: aRevs.length,
+        parcelsHandled: 0,
+        deliveryRate: '99%',
+        modes: ['Aérien', 'Maritime'],
+        rateCards: {
+          airNormal: { delay: a.rate_air_normal_delay || '12 - 14 jours', price: a.rate_air_normal_price || '19 $/kg' },
+          airExpress: { delay: a.rate_air_express_delay || '3 - 7 jours', price: a.rate_air_express_price || '22 $/kg' },
+          sea: { delay: a.rate_sea_delay || '45 - 60 jours', price: a.rate_sea_price || '450 $/CBM' }
+        },
+        reviewsList: aRevs.map(r => ({
+          author: 'Client vérifié',
+          rating: r.rating || 5,
+          comment: r.comment || '',
+          date: (r.created_at || '').slice(0, 10)
+        }))
+      };
+    });
+
+    if (whRows) {
+      state.warehouses = whRows.map(w => ({
+        id: w.id,
+        agencyId: w.agency_id,
+        name: w.name,
+        tag: w.tag || 'Aérien & Maritime',
+        address: w.address_en,
+        cn: w.address_cn,
+        phone: w.phone,
+        recipient: w.recipient,
+        active: w.active !== false
+      }));
+    }
+
+    // 2. Reservations (RLS scoped)
+    const { data: resRows } = await supabaseClient.from('reservations').select('*').order('created_at', { ascending: false });
+    if (resRows) {
+      state.reservations = resRows.map(r => {
+        const ag = state.agencies.find(a => a.id === r.agency_id);
+        return {
+          id: r.ref_code || r.id,
+          dbId: r.id,
+          agencyId: r.agency_id,
+          agencyName: ag ? ag.name : 'Agence',
+          clientName: r.client_name,
+          trackingNumber: r.tracking_number,
+          whatsapp: r.whatsapp,
+          origin: 'Guangzhou, Chine',
+          destination: r.destination,
+          mode: r.mode,
+          description: r.description || '',
+          weight: 0,
+          status: r.status || 'En attente',
+          date: (r.created_at || '').slice(0, 10)
+        };
+      });
+    }
+
+    // 3. Parcels (RLS scoped)
+    const { data: pRows } = await supabaseClient.from('parcels').select('*').order('created_at', { ascending: false });
+    if (pRows) {
+      state.parcels = pRows.map(p => ({
+        dbId: p.id,
+        tracking: p.tracking_number,
+        agencyId: p.agency_id,
+        agencyName: p.agency_name || 'Agence',
+        ownerName: p.owner_name,
+        whatsapp: p.whatsapp,
+        hasAccount: !!p.client_id,
+        description: p.description || '',
+        origin: 'Guangzhou, Chine',
+        destination: p.destination,
+        mode: p.mode || 'Non précisé',
+        weight: Number(p.weight || 0),
+        status: p.status,
+        reviewed: !!p.reviewed,
+        history: Array.isArray(p.history) ? p.history : [],
+        incidents: Array.isArray(p.incidents) ? p.incidents : []
+      }));
+    }
+
+    // 4. Favorites
+    if (state.session.role === 'client' && state.session.userId) {
+      const { data: fRows } = await supabaseClient.from('favorites').select('agency_id').eq('client_id', state.session.userId);
+      if (fRows) state.favoriteAgencies = fRows.map(f => f.agency_id);
+    }
+
+    // 5. Notifications
+    if (state.session.userId) {
+      const { data: nRows } = await supabaseClient.from('notifications').select('*').eq('user_id', state.session.userId).order('created_at', { ascending: false }).limit(30);
+      if (nRows) {
+        state.notifications = nRows.map(n => ({
+          id: n.id,
+          role: n.role,
+          title: n.title,
+          body: n.body,
+          time: (n.created_at || '').slice(11, 16) || 'Récent',
+          read: !!n.is_read,
+          icon: n.action_type === 'reservation' ? 'calendar-plus' : 'package-check',
+          tone: 'orange',
+          action: { type: n.action_type, tracking: n.action_target, id: n.action_target }
+        }));
+      }
+    }
+
+    // Match owned agency for forwarder
+    if (state.session.role === 'forwarder') {
+      const mine = state.agencies.find(a => a.ownerId === state.session.userId);
+      if (mine) {
+        state.session.agencyId = mine.id;
+        state.session.agencyName = mine.name;
+      }
+    }
+
+    saveState();
+    renderAll();
+  } catch (err) {
+    console.warn('loadLiveSupabaseData error:', err);
+  }
+}
+
+function subscribeSupabaseRealtime() {
+  if (!supabaseReady || !supabaseClient || supaRealtimeChannel) return;
+  try {
+    supaRealtimeChannel = supabaseClient
+      .channel('iflog-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'parcels' }, () => loadLiveSupabaseData())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => loadLiveSupabaseData())
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => loadLiveSupabaseData())
+      .subscribe();
+  } catch (err) { console.warn('Realtime subscribe:', err); }
+}
+
+async function bootLiveSession() {
+  if (!supabaseReady || !supabaseClient) return;
+  try {
+    const { data: { session } } = await supabaseClient.auth.getSession();
+    if (!session || !session.user) {
+      state.session = null;
+      saveState();
+      renderAll();
+      return;
+    }
+    const { data: prof } = await supabaseClient.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+    if (prof) {
+      state.session = {
+        userId: session.user.id,
+        email: session.user.email,
+        role: prof.role,
+        name: prof.full_name,
+        whatsapp: prof.whatsapp
+      };
+      state.clientProfile = {
+        ...(state.clientProfile || {}),
+        city: prof.city || '',
+        country: prof.country || '',
+        email: prof.email || session.user.email,
+        bio: prof.bio || '',
+        avatarPhoto: prof.avatar_url || null
+      };
+      state.tab = prof.role === 'client' ? 'home' : 'scanner';
+      await loadLiveSupabaseData();
+      subscribeSupabaseRealtime();
+      renderAll();
+    }
+  } catch (err) {
+    console.warn('bootLiveSession:', err);
+  }
+}
+
+async function submitAuth(e, role) {
   e.preventDefault();
+  if (!supabaseReady || !supabaseClient) {
+    toast('Connexion Supabase non configurée.', 'error');
+    return;
+  }
+  const btn = document.getElementById('auth-submit-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Connexion...'; }
+
   const fd = new FormData(e.target);
-  const whatsapp = String(fd.get('whatsapp') || '').trim();
+  const email = String(fd.get('email') || '').trim();
   const password = String(fd.get('password') || '');
 
-  if (state.authMode === 'register') {
-    const name = String(fd.get('name') || '').trim();
-    const agencyName = role === 'forwarder' ? String(fd.get('agencyName') || '').trim() : undefined;
-    state.accounts = state.accounts.filter(a => !(a.role === role && a.whatsapp === whatsapp));
-    state.accounts.push({ role, name, agencyName, whatsapp, password });
-    state.session = { role, name, agencyName, whatsapp };
-    toast(role === 'client' ? `Bienvenue ${name} !` : `Agence ${agencyName} connectée !`, 'success');
-  } else {
-    const acc = state.accounts.find(a => a.role === role && a.whatsapp === whatsapp && a.password === password);
-    if (acc) {
-      state.session = { role: acc.role, name: acc.name, agencyName: acc.agencyName, whatsapp: acc.whatsapp };
-      toast(`Connexion réussie !`, 'success');
-    } else {
-      // Friendly fallback demo access if password matches demo
-      state.session = {
+  try {
+    if (state.authMode === 'register') {
+      const name = String(fd.get('name') || '').trim();
+      const whatsapp = String(fd.get('whatsapp') || '').trim();
+      const agencyName = role === 'forwarder' ? String(fd.get('agencyName') || '').trim() : '';
+      const city = role === 'forwarder' ? String(fd.get('city') || '').trim() : '';
+      const country = role === 'forwarder' ? String(fd.get('country') || '').trim() : '';
+
+      const { data, error } = await supabaseClient.auth.signUp({
+        email,
+        password,
+        options: { data: { role, full_name: name, whatsapp, agency_name: agencyName } }
+      });
+      if (error) throw error;
+
+      if (!data.session) {
+        toast('Compte créé ! Confirmez votre e-mail ou désactivez Confirm email dans Supabase.', 'warning');
+        state.authMode = 'login';
+        renderAll();
+        return;
+      }
+
+      const userId = data.user.id;
+      const { error: profErr } = await supabaseClient.from('profiles').upsert({
+        id: userId,
         role,
-        name: role === 'client' ? 'Jean Kalonda' : 'David Nzuzi',
-        agencyName: role === 'forwarder' ? 'Kivu-China Express' : undefined,
-        whatsapp
+        full_name: name,
+        whatsapp,
+        email,
+        city: city || null,
+        country: country || null
+      });
+      if (profErr) throw profErr;
+
+      let agencyId = null;
+      if (role === 'forwarder' && agencyName) {
+        const { data: agData, error: agErr } = await supabaseClient.from('agencies').insert({
+          owner_id: userId,
+          name: agencyName,
+          city: city || 'Kinshasa',
+          country: country || 'RDC',
+          whatsapp,
+          verified: false
+        }).select().single();
+        if (agErr) throw agErr;
+        agencyId = agData.id;
+      }
+
+      state.session = { userId, email, role, name, agencyName: agencyName || undefined, agencyId, whatsapp };
+      state.clientProfile = { ...(state.clientProfile || {}), email, city, country };
+      state.tab = role === 'client' ? 'home' : 'scanner';
+      await loadLiveSupabaseData();
+      subscribeSupabaseRealtime();
+      toast(role === 'client' ? `Bienvenue ${name} !` : `Agence ${agencyName} créée !`, 'success');
+      saveState(); renderAll();
+    } else {
+      const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+
+      const userId = data.user.id;
+      const { data: prof } = await supabaseClient.from('profiles').select('*').eq('id', userId).maybeSingle();
+      if (!prof) {
+        throw new Error('Profil introuvable. Inscrivez-vous d’abord.');
+      }
+      if (prof.role !== role) {
+        await supabaseClient.auth.signOut();
+        throw new Error(`Ce compte est enregistré comme ${prof.role === 'client' ? 'Client' : 'Transitaire'}. Choisissez le bon espace.`);
+      }
+
+      state.session = { userId, email: data.user.email, role: prof.role, name: prof.full_name, whatsapp: prof.whatsapp };
+      state.clientProfile = {
+        ...(state.clientProfile || {}),
+        city: prof.city || '',
+        country: prof.country || '',
+        email: prof.email || data.user.email,
+        bio: prof.bio || '',
+        avatarPhoto: prof.avatar_url || null
       };
-      toast('Connecté (mode démo local).', 'info');
+      state.tab = prof.role === 'client' ? 'home' : 'scanner';
+      await loadLiveSupabaseData();
+      subscribeSupabaseRealtime();
+      toast(`Connexion réussie, ${prof.full_name} !`, 'success');
+      saveState(); renderAll();
     }
+  } catch (err) {
+    toast(err.message || 'Erreur de connexion.', 'error');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = state.authMode === 'register' ? 'Créer mon compte' : 'Accéder à mon espace'; }
   }
-  state.tab = role === 'client' ? 'home' : 'scanner';
-  saveState(); renderAll();
 }
 
 function openAccountSheet() {
@@ -1586,7 +1557,7 @@ function openAccountSheet() {
 }
 
 function logout() {
-  if (supabaseReady && supabaseClient) { supabaseClient.auth.signOut().catch(() => {}); }
+  if (supabaseReady && supabaseClient) { if (supaRealtimeChannel) { supabaseClient.removeChannel(supaRealtimeChannel); supaRealtimeChannel = null; } supabaseClient.auth.signOut().catch(() => {}); }
   stopCamera();
   closeSheet();
   state.session = null;
@@ -3693,6 +3664,7 @@ function renderWaLogs() {
 }
 
 renderAll();
+bootLiveSession();
 </script>
 <script>
 if ('serviceWorker' in navigator) {
