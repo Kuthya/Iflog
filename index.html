@@ -1707,6 +1707,53 @@ function subscribeSupabaseRealtime() {
   } catch (err) { console.warn('Realtime subscribe:', err); }
 }
 
+
+// ---------- DEEP-LINK INVITATION WHATSAPP (?phone=...&ref=...) ----------
+function captureInviteFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const ref = (params.get('ref') || '').trim().toUpperCase();
+    const phone = (params.get('phone') || '').trim();
+    const role = (params.get('role') || 'client').trim().toLowerCase();
+    if (ref || phone) {
+      localStorage.setItem('iflog_pending_invite_v1', JSON.stringify({ ref, phone, role }));
+      if (!state.session) {
+        state.authStep = 'client_form';
+        state.authMode = 'register';
+      }
+    }
+  } catch (e) {}
+}
+
+async function applyPendingInvite() {
+  try {
+    const raw = localStorage.getItem('iflog_pending_invite_v1');
+    if (!raw || !state.session || state.session.isGuest || !state.session.userId) return;
+    const inv = JSON.parse(raw);
+    if (!inv || (!inv.ref && !inv.phone)) return;
+    if (supabaseReady && supabaseClient && inv.ref) {
+      // Link parcel to this client if unowned
+      await supabaseClient
+        .from('parcels')
+        .update({ client_id: state.session.userId })
+        .eq('tracking_number', inv.ref)
+        .is('client_id', null);
+      await loadLiveSupabaseData();
+    }
+    const found = (state.parcels || []).find(p => inv.ref && String(p.tracking || '').toUpperCase() === inv.ref);
+    localStorage.removeItem('iflog_pending_invite_v1');
+    if (found) {
+      state.tab = 'home';
+      renderAll();
+      toast('Colis ' + found.tracking + ' retrouvé dans votre compte !', 'success');
+      if (typeof openParcelSheet === 'function') openParcelSheet(found.tracking);
+    } else if (inv.ref) {
+      toast('Connecté ! Votre colis ' + inv.ref + ' apparaîtra ici dès validation.', 'info');
+    }
+  } catch (e) { console.warn('applyPendingInvite:', e); }
+}
+captureInviteFromUrl();
+
 async function bootLiveSession() {
   if (!supabaseReady || !supabaseClient) return;
   try {
@@ -2012,6 +2059,16 @@ function toggleOffline() {
 }
 
 function setTab(tab) {
+  if (state.session && state.session.isGuest) {
+    if (state.session.role === 'client' && tab === 'my_iflog') {
+      requireAuth('accéder à votre profil et suivre vos colis', 'client');
+      return;
+    }
+    if (state.session.role === 'forwarder' && tab === 'agency') {
+      requireAuth('gérer votre agence et vos paramètres', 'forwarder');
+      return;
+    }
+  }
   if (tab !== 'scanner') stopCamera();
   state.tab = tab;
   saveState(); renderAll();
@@ -2083,7 +2140,7 @@ function renderAll() {
   const nav = isClient
     ? [
         { id: 'home', icon: 'home', label: 'Accueil' },
-        { id: 'marketplace', icon: 'store', label: 'Explorer' },
+        { id: 'marketplace', icon: 'store', label: 'Transitaire' },
         { id: 'book', icon: 'plus', label: 'Réserver', primary: true },
         { id: 'my_iflog', icon: 'circle-user-round', label: 'Profil' }
       ]
@@ -2155,7 +2212,7 @@ function renderClientHome() {
           <div class="w-10 h-10 rounded-2xl bg-[#ee813c]/12 text-[#ee813c] flex items-center justify-center mb-3">
             <i data-lucide="store" class="w-5 h-5"></i>
           </div>
-          <div class="font-display font-extrabold text-[13px] text-[#0f2532] leading-tight">Explorer</div>
+          <div class="font-display font-extrabold text-[13px] text-[#0f2532] leading-tight">Transitaires</div>
           <div class="text-[10.5px] font-medium text-slate-500 mt-1">Transitaires par ville</div>
         </button>
         <button onclick="setTab('book')" class="card-ui rounded-3xl p-4 text-left active:scale-[0.98] transition relative overflow-hidden">
@@ -2495,39 +2552,44 @@ function renderClientMarketplace() {
       <!-- Agency Cards -->
       <div class="space-y-3">
         ${filtered.length ? filtered.map(a => `
-          <div class="card-ui rounded-3xl p-4 space-y-3 text-xs border-l-4" style="border-left-color:${getAgencyBrandColor(a)};">
-            <div class="flex items-start gap-3">
-              ${renderAgencyLogoHtml(a, 'w-12 h-12 rounded-2xl', 'text-sm')}
-              <div class="flex-1 min-w-0">
-                <div class="flex items-center gap-1.5 flex-wrap">
-                  <span class="font-display font-bold text-sm text-[#0f2532] dark:text-white truncate">${esc(a.name)}</span>
-                  ${a.verified ? `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9px] font-bold border border-emerald-200 dark:border-emerald-400/30"><i data-lucide="badge-check" class="w-2.5 h-2.5"></i>Vérifié</span>` : ''}
+          <div class="card-ui rounded-3xl overflow-hidden text-xs shadow-sm">
+            <!-- Brand-colored TOP header block -->
+            <div class="p-4 space-y-3 text-white relative" style="background:${getAgencyBrandColor(a)};">
+              <div class="flex items-start gap-3">
+                ${renderAgencyLogoHtml(a, 'w-12 h-12 rounded-2xl border-2 border-white/80', 'text-sm')}
+                <div class="flex-1 min-w-0">
+                  <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="font-display font-extrabold text-[15px] text-white truncate">${esc(a.name)}</span>
+                    ${a.verified ? `<span class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-white/20 text-white text-[9px] font-bold border border-white/30"><i data-lucide="badge-check" class="w-2.5 h-2.5"></i>Vérifié</span>` : ''}
+                  </div>
+                  <div class="text-[11px] text-white/90 mt-0.5 flex items-center gap-1.5">
+                    <span class="flex items-center gap-0.5"><i data-lucide="map-pin" class="w-3 h-3 text-[#ee813c]"></i>${esc(a.city)}, ${esc(a.country)}</span>
+                    <span>·</span>
+                    <span class="font-bold text-amber-300">★</span><span>${a.rating}</span>
+                  </div>
                 </div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
-                  <span class="flex items-center gap-0.5"><i data-lucide="map-pin" class="w-3 h-3 text-[#ee813c]"></i>${esc(a.city)}, ${esc(a.country)}</span>
-                  <span>·</span>
-                  <span>★ ${a.rating}</span>
-                </div>
+                <button onclick="toggleFavorite('${a.id}')" class="p-2 rounded-xl border transition shrink-0 ${(state.favoriteAgencies||[]).includes(a.id) ? 'bg-white text-rose-500 border-white' : 'bg-white/15 border-white/30 text-white hover:bg-white/25'}" title="Ajouter aux favoris" aria-label="Favori">
+                  <i data-lucide="heart" class="w-4 h-4 ${(state.favoriteAgencies||[]).includes(a.id) ? 'fill-current' : ''}"></i>
+                </button>
               </div>
-              <button onclick="toggleFavorite('${a.id}')" class="p-2 rounded-xl border transition shrink-0 ${(state.favoriteAgencies||[]).includes(a.id) ? 'bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-400/30 text-rose-500' : 'border-slate-200 dark:border-white/10 text-slate-400 hover:text-rose-500'}" title="Ajouter aux favoris" aria-label="Favori">
-                <i data-lucide="heart" class="w-4 h-4 ${(state.favoriteAgencies||[]).includes(a.id) ? 'fill-current' : ''}"></i>
-              </button>
+              <div class="flex flex-wrap gap-1.5">
+                ${(a.modes || []).map(m => `<span class="px-2.5 py-0.5 rounded-md bg-white/20 text-white text-[10px] font-bold">${esc(m)}</span>`).join('')}
+                <span class="px-2.5 py-0.5 rounded-md bg-white text-[#0f2532] text-[10px] font-bold">${(a.parcelsHandled || 0).toLocaleString()} colis</span>
+                <span class="px-2.5 py-0.5 rounded-md bg-white text-[#0f2532] text-[10px] font-bold">${esc(a.deliveryRate)} livrés</span>
+              </div>
             </div>
 
-            <div class="flex flex-wrap gap-1.5">
-              ${(a.modes || []).map(m => `<span class="px-2 py-0.5 rounded-md bg-[#ee813c]/12 text-[#ee813c] text-[10px] font-bold">${esc(m)}</span>`).join('')}
-              <span class="px-2 py-0.5 rounded-md surface-muted text-[10px] font-semibold">${(a.parcelsHandled || 0).toLocaleString()} colis</span>
-              <span class="px-2 py-0.5 rounded-md surface-muted text-[10px] font-semibold">${esc(a.deliveryRate)} livrés</span>
-            </div>
+            <!-- Clean white bottom block -->
+            <div class="p-4 space-y-3 bg-white">
+              <div class="text-[11px] text-slate-600 space-y-1">
+                <div><strong class="text-[#0f2532]">Routes :</strong> ${esc((a.routes || []).join(' · ') || 'Chine -> ' + (a.city || ''))}</div>
+                <div><strong class="text-[#0f2532]">Tarifs :</strong> ${esc(a.priceRange || 'Sur devis')}</div>
+              </div>
 
-            <div class="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 pt-2 border-t border-slate-100 dark:border-white/10">
-              <div><strong class="text-[#0f2532] dark:text-white">Routes :</strong> ${esc((a.routes || []).join(' · ') || 'Chine -> ' + (a.city || ''))}</div>
-              <div><strong class="text-[#0f2532] dark:text-white">Tarifs :</strong> ${esc(a.priceRange || 'Sur devis')}</div>
-            </div>
-
-            <div class="grid grid-cols-2 gap-2 pt-1">
-              <button onclick="openAgencySheet('${a.id}')" class="py-2.5 rounded-xl border border-slate-200 font-bold text-[#0f2532] hover:bg-slate-50 transition">Voir profil</button>
-              <button onclick="bookWithAgency('${a.id}')" class="py-2.5 rounded-xl text-white font-bold shadow-sm transition" style="background:${getAgencyBrandColor(a)};">Réserver</button>
+              <div class="grid grid-cols-2 gap-2.5 pt-0.5">
+                <button onclick="openAgencySheet('${a.id}')" class="py-2.5 rounded-xl border border-slate-200 bg-white font-bold text-[#0f2532] hover:bg-slate-50 transition">Voir profil</button>
+                <button onclick="bookWithAgency('${a.id}')" class="py-2.5 rounded-xl text-white font-bold shadow-sm transition" style="background:${getAgencyBrandColor(a)};">Réserver</button>
+              </div>
             </div>
           </div>
         `).join('') : `
@@ -3746,7 +3808,7 @@ function openWaSheet(parcel, newStatus) {
   const agencyName = getAgencyName(parcel);
   let msg = `Bonjour ${parcel.ownerName},\n\nVotre colis *${parcel.tracking}* est maintenant : *${newStatus}*\nAgence : *${agencyName}*\nDestination : ${parcel.destination}`;
   if (!parcel.hasAccount) {
-    msg += `\n\nSuivez votre colis ici : https://app.iflog.org/register?phone=${encodeURIComponent(parcel.whatsapp)}&ref=${encodeURIComponent(parcel.tracking)}`;
+    msg += `\n\nSuivez votre colis ici : https://iflog-ashen.vercel.app/?role=client&phone=${encodeURIComponent(parcel.whatsapp)}&ref=${encodeURIComponent(parcel.tracking)}`;
   }
   msg += `\n\n${agencyName} (via IFLOG)`;
   const waUrl = `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
