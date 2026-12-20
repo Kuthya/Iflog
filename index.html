@@ -225,11 +225,6 @@
       animation: cardPulseHighlight 1.6s ease-out 2;
     }
   </style>
-  <link rel="manifest" href="./manifest.json">
-  <link rel="apple-touch-icon" href="./icon-192.png">
-  <meta name="theme-color" content="#F1F1F1">
-  <meta name="apple-mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-status-bar-style" content="default">
 </head>
 <body class="min-h-screen flex items-center justify-center md:p-6 bg-[radial-gradient(ellipse_at_top,_#163345_0%,_#0f2532_52%,_#08141c_100%)]">
 
@@ -1244,25 +1239,36 @@ async function loadLiveSupabaseData() {
     state.agencies = (agRows || []).map((a, i) => {
       const aRevs = (revRows || []).filter(r => r.agency_id === a.id);
       const avg = aRevs.length ? (aRevs.reduce((s, r) => s + (r.rating || 5), 0) / aRevs.length).toFixed(1) : '5.0';
+      const cityName = a.city || 'Kinshasa';
+      const countryName = a.country || 'RDC';
+      const airNormalPrice = a.rate_air_normal_price || '19 $/kg';
+      const airExpressPrice = a.rate_air_express_price || '22 $/kg';
+      const seaPrice = a.rate_sea_price || '450 $/CBM';
+      const agencyName = a.name || 'Agence Transitaire';
       return {
         id: a.id,
         ownerId: a.owner_id,
-        code: initials(a.name),
+        code: initials(agencyName),
         color: agColors[i % agColors.length],
-        name: a.name,
-        city: a.city,
-        country: a.country,
-        whatsapp: a.whatsapp,
+        name: agencyName,
+        city: cityName,
+        country: countryName,
+        whatsapp: a.whatsapp || '',
         verified: !!a.verified,
         rating: Number(avg),
         reviews: aRevs.length,
         parcelsHandled: 0,
         deliveryRate: '99%',
         modes: ['Aérien', 'Maritime'],
+        citiesServed: Array.isArray(a.cities_served) && a.cities_served.length ? a.cities_served : [cityName, 'Guangzhou'],
+        countriesServed: Array.isArray(a.countries_served) && a.countries_served.length ? a.countries_served : [countryName, 'Chine'],
+        routes: Array.isArray(a.routes) && a.routes.length ? a.routes : ['Guangzhou -> ' + cityName, 'Yiwu -> ' + cityName],
+        priceRange: 'Aérien ' + airNormalPrice + ' · Express ' + airExpressPrice + ' · Maritime ' + seaPrice,
+        desc: a.description || a.bio || ('Agence de transit spécialisée entre la Chine et ' + cityName + ' (' + countryName + ').'),
         rateCards: {
-          airNormal: { delay: a.rate_air_normal_delay || '12 - 14 jours', price: a.rate_air_normal_price || '19 $/kg' },
-          airExpress: { delay: a.rate_air_express_delay || '3 - 7 jours', price: a.rate_air_express_price || '22 $/kg' },
-          sea: { delay: a.rate_sea_delay || '45 - 60 jours', price: a.rate_sea_price || '450 $/CBM' }
+          airNormal: { delay: a.rate_air_normal_delay || '12 - 14 jours', price: airNormalPrice },
+          airExpress: { delay: a.rate_air_express_delay || '3 - 7 jours', price: airExpressPrice },
+          sea: { delay: a.rate_sea_delay || '45 - 60 jours', price: seaPrice }
         },
         reviewsList: aRevs.map(r => ({
           author: 'Client vérifié',
@@ -2076,17 +2082,24 @@ function renderClientMarketplace() {
 
   const filtered = (state.agencies || []).filter(a => {
     const q = (f.query || '').trim().toLowerCase();
+    const city = (a.city || '').toLowerCase();
+    const country = (a.country || '').toLowerCase();
+    const name = (a.name || '').toLowerCase();
+    const citiesServed = Array.isArray(a.citiesServed) ? a.citiesServed : (a.city ? [a.city] : []);
+    const countriesServed = Array.isArray(a.countriesServed) ? a.countriesServed : (a.country ? [a.country] : []);
+    const routes = Array.isArray(a.routes) ? a.routes : [];
+    const modes = Array.isArray(a.modes) ? a.modes : [];
     const matchQ = !q ||
-      a.city.toLowerCase().includes(q) ||
-      a.country.toLowerCase().includes(q) ||
-      a.citiesServed.some(c => c.toLowerCase().includes(q)) ||
-      a.countriesServed.some(c => c.toLowerCase().includes(q)) ||
-      a.routes.some(r => r.toLowerCase().includes(q)) ||
-      a.name.toLowerCase().includes(q);
+      city.includes(q) ||
+      country.includes(q) ||
+      citiesServed.some(c => (c || '').toLowerCase().includes(q)) ||
+      countriesServed.some(c => (c || '').toLowerCase().includes(q)) ||
+      routes.some(r => (r || '').toLowerCase().includes(q)) ||
+      name.includes(q);
     const matchLoc = f.city === 'all' ||
-      a.citiesServed.some(c => c.toLowerCase() === f.city.toLowerCase()) ||
-      a.countriesServed.some(c => c.toLowerCase() === f.city.toLowerCase());
-    const matchMode = f.mode === 'all' || a.modes.includes(f.mode);
+      citiesServed.some(c => (c || '').toLowerCase() === f.city.toLowerCase()) ||
+      countriesServed.some(c => (c || '').toLowerCase() === f.city.toLowerCase());
+    const matchMode = f.mode === 'all' || modes.includes(f.mode);
     const matchVer = !f.verifiedOnly || a.verified;
     return matchQ && matchLoc && matchMode && matchVer;
   });
@@ -2096,11 +2109,13 @@ function renderClientMarketplace() {
   filtered.sort((a, b) => {
     const score = (ag) => {
       let sc = ag.verified ? 2 : 0;
-      if (qSort && (ag.city.toLowerCase().includes(qSort) || ag.country.toLowerCase().includes(qSort))) sc += 5;
-      if (f.city !== 'all' && (ag.city.toLowerCase() === f.city.toLowerCase() || ag.country.toLowerCase() === f.city.toLowerCase())) sc += 4;
+      const ac = (ag.city || '').toLowerCase();
+      const aco = (ag.country || '').toLowerCase();
+      if (qSort && (ac.includes(qSort) || aco.includes(qSort))) sc += 5;
+      if (f.city !== 'all' && (ac === f.city.toLowerCase() || aco === f.city.toLowerCase())) sc += 4;
       return sc;
     };
-    return score(b) - score(a) || b.rating - a.rating;
+    return score(b) - score(a) || (b.rating || 0) - (a.rating || 0);
   });
 
   return `
@@ -2168,14 +2183,14 @@ function renderClientMarketplace() {
             </div>
 
             <div class="flex flex-wrap gap-1.5">
-              ${a.modes.map(m => `<span class="px-2 py-0.5 rounded-md bg-[#ee813c]/12 text-[#ee813c] text-[10px] font-bold">${esc(m)}</span>`).join('')}
-              <span class="px-2 py-0.5 rounded-md surface-muted text-[10px] font-semibold">${a.parcelsHandled.toLocaleString()} colis</span>
+              ${(a.modes || []).map(m => `<span class="px-2 py-0.5 rounded-md bg-[#ee813c]/12 text-[#ee813c] text-[10px] font-bold">${esc(m)}</span>`).join('')}
+              <span class="px-2 py-0.5 rounded-md surface-muted text-[10px] font-semibold">${(a.parcelsHandled || 0).toLocaleString()} colis</span>
               <span class="px-2 py-0.5 rounded-md surface-muted text-[10px] font-semibold">${esc(a.deliveryRate)} livrés</span>
             </div>
 
             <div class="text-[11px] text-slate-600 dark:text-slate-300 space-y-1 pt-2 border-t border-slate-100 dark:border-white/10">
-              <div><strong class="text-[#0f2532] dark:text-white">Routes :</strong> ${esc(a.routes.join(' · '))}</div>
-              <div><strong class="text-[#0f2532] dark:text-white">Tarifs :</strong> ${esc(a.priceRange)}</div>
+              <div><strong class="text-[#0f2532] dark:text-white">Routes :</strong> ${esc((a.routes || []).join(' · ') || 'Chine -> ' + (a.city || ''))}</div>
+              <div><strong class="text-[#0f2532] dark:text-white">Tarifs :</strong> ${esc(a.priceRange || 'Sur devis')}</div>
             </div>
 
             <div class="grid grid-cols-2 gap-2 pt-1">
@@ -2259,7 +2274,7 @@ function openAgencySheet(agencyId) {
             </div>
             <div class="flex items-center gap-3 mt-1.5 text-[10px] text-slate-300">
               <span class="font-bold text-amber-400">★ ${a.rating} <span class="font-normal text-slate-400">(${a.reviews} avis)</span></span>
-              <span>${a.parcelsHandled.toLocaleString()} colis</span>
+              <span>${(a.parcelsHandled || 0).toLocaleString()} colis</span>
               <span class="text-emerald-300 font-semibold">${esc(a.deliveryRate)} livrés</span>
             </div>
           </div>
@@ -2344,11 +2359,11 @@ function openAgencySheet(agencyId) {
 
       <!-- About & Routes -->
       <div class="space-y-2.5">
-        <p class="text-slate-600 dark:text-slate-300 leading-relaxed">${esc(a.desc)}</p>
+        <p class="text-slate-600 dark:text-slate-300 leading-relaxed">${esc(a.desc || '')}</p>
         <div class="p-3.5 rounded-2xl surface-muted space-y-1.5 text-[11px]">
-          <div><strong>Pays desservis :</strong> ${esc(a.countriesServed.join(', '))}</div>
-          <div><strong>Villes desservies :</strong> ${esc(a.citiesServed.join(', '))}</div>
-          <div><strong>Routes principales :</strong> ${esc(a.routes.join(' · '))}</div>
+          <div><strong>Pays desservis :</strong> ${esc((a.countriesServed || []).join(', ') || (a.country || ''))}</div>
+          <div><strong>Villes desservies :</strong> ${esc((a.citiesServed || []).join(', ') || (a.city || ''))}</div>
+          <div><strong>Routes principales :</strong> ${esc((a.routes || []).join(' · ') || 'Chine -> ' + (a.city || ''))}</div>
         </div>
         <a href="https://wa.me/${waDigits}?text=${encodeURIComponent('Bonjour ' + a.name + ', je vous contacte depuis IFLOG.')}" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 rounded-xl bg-[#25D366]/12 border border-[#25D366]/35 text-[#128c45] dark:text-[#4ade80] font-bold flex items-center justify-center gap-1.5">
           <i data-lucide="message-circle" class="w-4 h-4"></i> Contacter sur WhatsApp
@@ -3729,13 +3744,6 @@ function renderWaLogs() {
 
 renderAll();
 bootLiveSession();
-</script>
-<script>
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  });
-}
 </script>
 </body>
 </html>
