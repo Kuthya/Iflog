@@ -311,13 +311,65 @@ function initSupabase() {
 }
 initSupabase();
 
-// Helper non-bloquant : ecrit en base Supabase si connecte, sinon ignore proprement
-async function supaSyncProfile(profile) {
-  if (!supabaseReady || !supabaseClient) return;
+function isValidUuid(val) {
+  return typeof val === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val);
+}
+
+function getMyForwarderAgency() {
+  if (state.session) {
+    if (isValidUuid(state.session.agencyId)) {
+      const byId = (state.agencies || []).find(a => a.id === state.session.agencyId);
+      if (byId) return byId;
+    }
+    if (state.session.userId) {
+      const byOwner = (state.agencies || []).find(a => a.ownerId === state.session.userId);
+      if (byOwner) return byOwner;
+    }
+    if (state.session.agencyName) {
+      const byName = (state.agencies || []).find(a => a.name === state.session.agencyName);
+      if (byName) return byName;
+    }
+  }
+  return (state.agencies || [])[0] || null;
+}
+
+async function supaEnsureForwarderAgency() {
+  if (!supabaseReady || !supabaseClient || !state.session || state.session.role !== 'forwarder') return null;
+  let ag = getMyForwarderAgency();
+  if (ag && isValidUuid(ag.id)) return ag;
   try {
     const { data: { user } } = await supabaseClient.auth.getUser();
-    if (!user) return;
-    await supabaseClient.from('profiles').upsert({
+    if (!user) return null;
+    const { data: existing } = await supabaseClient.from('agencies').select('*').eq('owner_id', user.id).maybeSingle();
+    if (existing) {
+      state.session.agencyId = existing.id;
+      await loadLiveSupabaseData();
+      return getMyForwarderAgency();
+    }
+    const { data: created, error } = await supabaseClient.from('agencies').insert({
+      owner_id: user.id,
+      name: state.session.agencyName || (state.session.name + ' Transit'),
+      city: state.session.city || 'Kinshasa',
+      country: state.session.country || 'RDC',
+      whatsapp: state.session.whatsapp || '',
+      verified: false
+    }).select().single();
+    if (error) { console.error('supaEnsureForwarderAgency:', error); return null; }
+    state.session.agencyId = created.id;
+    await loadLiveSupabaseData();
+    return getMyForwarderAgency();
+  } catch (err) {
+    console.error('supaEnsureForwarderAgency:', err);
+    return null;
+  }
+}
+
+async function supaSyncProfile(profile) {
+  if (!supabaseReady || !supabaseClient) return false;
+  try {
+    const { data: { user } } = await supabaseClient.auth.getUser();
+    if (!user) return false;
+    const { error } = await supabaseClient.from('profiles').upsert({
       id: user.id,
       role: profile.role || 'client',
       full_name: profile.name || '',
@@ -328,47 +380,164 @@ async function supaSyncProfile(profile) {
       bio: profile.bio || null,
       avatar_url: profile.avatarUrl || null
     });
-  } catch (err) { console.warn('supaSyncProfile:', err); }
+    if (error) { console.error('supaSyncProfile:', error); return false; }
+    return true;
+  } catch (err) { console.error('supaSyncProfile:', err); return false; }
 }
 
 async function supaSaveReservation(res) {
-  if (!supabaseReady || !supabaseClient) return;
+  if (!supabaseReady || !supabaseClient) return { ok: false, error: 'Non connecté à Supabase' };
   try {
     const { data: { user } } = await supabaseClient.auth.getUser();
-    await supabaseClient.from('reservations').insert({
+    if (!user) return { ok: false, error: 'Session expirée, reconnectez-vous.' };
+    if (!isValidUuid(res.agencyId)) return { ok: false, error: 'Agence invalide.' };
+    const { data, error } = await supabaseClient.from('reservations').insert({
       ref_code: res.id,
       agency_id: res.agencyId,
-      client_id: user ? user.id : null,
+      client_id: user.id,
       client_name: res.clientName,
       whatsapp: res.whatsapp,
       tracking_number: res.trackingNumber,
       destination: res.destination,
       mode: res.mode,
-      description: res.description,
+      description: res.description || '',
       status: res.status || 'En attente'
-    });
-  } catch (err) { console.warn('supaSaveReservation:', err); }
+    }).select().single();
+    if (error) { console.error('supaSaveReservation:', error); return { ok: false, error: error.message }; }
+    return { ok: true, data };
+  } catch (err) {
+    console.error('supaSaveReservation:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
+}
+
+async function supaUpdateReservationStatus(res) {
+  if (!supabaseReady || !supabaseClient) return { ok: false };
+  try {
+    let q = supabaseClient.from('reservations').update({ status: res.status });
+    if (isValidUuid(res.dbId)) q = q.eq('id', res.dbId);
+    else q = q.eq('ref_code', res.id);
+    const { error } = await q;
+    if (error) { console.error('supaUpdateReservationStatus:', error); return { ok: false, error: error.message }; }
+    return { ok: true };
+  } catch (err) {
+    console.error('supaUpdateReservationStatus:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
 }
 
 async function supaUpsertParcel(parcel) {
-  if (!supabaseReady || !supabaseClient) return;
+  if (!supabaseReady || !supabaseClient) return { ok: false, error: 'Non connecté à Supabase' };
   try {
-    await supabaseClient.from('parcels').upsert({
+    let agId = isValidUuid(parcel.agencyId) ? parcel.agencyId : null;
+    if (!agId && state.session && state.session.role === 'forwarder') {
+      const ag = await supaEnsureForwarderAgency();
+      if (ag && isValidUuid(ag.id)) agId = ag.id;
+    }
+    if (!agId) return { ok: false, error: 'Agence transitaire introuvable.' };
+    const payload = {
       tracking_number: parcel.tracking,
-      agency_id: parcel.agencyId || (state.session && state.session.agencyId) || null,
+      agency_id: agId,
       agency_name: parcel.agencyName || (state.session && state.session.agencyName) || null,
-      owner_name: parcel.ownerName,
-      whatsapp: parcel.whatsapp,
-      destination: parcel.destination,
+      owner_name: parcel.ownerName || 'Client',
+      whatsapp: parcel.whatsapp || '',
+      destination: parcel.destination || '',
       mode: parcel.mode || 'Non précisé',
       description: parcel.description || '',
-      weight: parcel.weight || 0,
+      weight: Number(parcel.weight) || 0,
       status: parcel.status,
       history: parcel.history || [],
       incidents: parcel.incidents || [],
       reviewed: !!parcel.reviewed
-    }, { onConflict: 'tracking_number' });
-  } catch (err) { console.warn('supaUpsertParcel:', err); }
+    };
+    if (isValidUuid(parcel.clientId)) payload.client_id = parcel.clientId;
+    const { data, error } = await supabaseClient.from('parcels').upsert(payload, { onConflict: 'tracking_number' }).select().single();
+    if (error) { console.error('supaUpsertParcel:', error); return { ok: false, error: error.message }; }
+    parcel.dbId = data.id;
+    parcel.agencyId = agId;
+    return { ok: true, data };
+  } catch (err) {
+    console.error('supaUpsertParcel:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
+}
+
+async function supaInsertWarehouse(wh) {
+  if (!supabaseReady || !supabaseClient) return { ok: false, error: 'Non connecté à Supabase' };
+  try {
+    const ag = await supaEnsureForwarderAgency();
+    if (!ag || !isValidUuid(ag.id)) return { ok: false, error: 'Agence transitaire introuvable.' };
+    const { data, error } = await supabaseClient.from('warehouses').insert({
+      agency_id: ag.id,
+      name: wh.name,
+      tag: wh.tag || 'Aérien & Maritime',
+      address_en: wh.address,
+      address_cn: wh.cn,
+      recipient: wh.recipient,
+      phone: wh.phone,
+      active: wh.active !== false
+    }).select().single();
+    if (error) { console.error('supaInsertWarehouse:', error); return { ok: false, error: error.message }; }
+    return { ok: true, data, agencyId: ag.id };
+  } catch (err) {
+    console.error('supaInsertWarehouse:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
+}
+
+async function supaToggleWarehouse(wh) {
+  if (!supabaseReady || !supabaseClient || !isValidUuid(wh.id)) return { ok: false };
+  try {
+    const { error } = await supabaseClient.from('warehouses').update({ active: wh.active }).eq('id', wh.id);
+    if (error) { console.error('supaToggleWarehouse:', error); return { ok: false, error: error.message }; }
+    return { ok: true };
+  } catch (err) {
+    console.error('supaToggleWarehouse:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
+}
+
+async function supaSaveAgencyRates(ag) {
+  if (!supabaseReady || !supabaseClient || !ag || !isValidUuid(ag.id)) return { ok: false, error: 'Agence introuvable.' };
+  try {
+    const { error } = await supabaseClient.from('agencies').update({
+      rate_air_normal_delay: ag.rateCards.airNormal.delay,
+      rate_air_normal_price: ag.rateCards.airNormal.price,
+      rate_air_express_delay: ag.rateCards.airExpress.delay,
+      rate_air_express_price: ag.rateCards.airExpress.price,
+      rate_sea_delay: ag.rateCards.sea.delay,
+      rate_sea_price: ag.rateCards.sea.price
+    }).eq('id', ag.id);
+    if (error) { console.error('supaSaveAgencyRates:', error); return { ok: false, error: error.message }; }
+    return { ok: true };
+  } catch (err) {
+    console.error('supaSaveAgencyRates:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
+}
+
+async function supaToggleFavorite(agencyId, add) {
+  if (!supabaseReady || !supabaseClient || !isValidUuid(agencyId)) return;
+  try {
+    const { data: { user } } = await supabaseClient.auth.getUser();
+    if (!user) return;
+    if (add) {
+      await supabaseClient.from('favorites').upsert({ client_id: user.id, agency_id: agencyId });
+    } else {
+      await supabaseClient.from('favorites').delete().eq('client_id', user.id).eq('agency_id', agencyId);
+    }
+  } catch (err) { console.error('supaToggleFavorite:', err); }
+}
+
+async function supaInsertReview(agencyId, parcelDbId, rating, comment) {
+  if (!supabaseReady || !supabaseClient || !isValidUuid(agencyId)) return;
+  try {
+    const { data: { user } } = await supabaseClient.auth.getUser();
+    if (!user) return;
+    const payload = { agency_id: agencyId, client_id: user.id, rating: Number(rating), comment: comment || '' };
+    if (isValidUuid(parcelDbId)) payload.parcel_id = parcelDbId;
+    await supabaseClient.from('reviews').insert(payload);
+  } catch (err) { console.error('supaInsertReview:', err); }
 }
 
 async function supaUploadAvatarFile(file) {
@@ -1301,6 +1470,7 @@ async function loadLiveSupabaseData() {
         return {
           id: r.ref_code || r.id,
           dbId: r.id,
+          clientId: r.client_id || null,
           agencyId: r.agency_id,
           agencyName: ag ? ag.name : 'Agence',
           clientName: r.client_name,
@@ -2063,17 +2233,20 @@ function submitFwdIncident(e, tracking) {
   if (!p) return;
   p.incidents.unshift({ reason: fd.get('reason'), desc: fd.get('desc'), resolved: false });
   saveState();
+  supaUpsertParcel(p);
   closeSheet();
   toast(`Incident signalé sur ${tracking}.`, 'warning');
   renderAll();
 }
 
-function confirmDelivery(tracking) {
+async function confirmDelivery(tracking) {
   const p = state.parcels.find(x => x.tracking === tracking);
   if (!p) return;
   p.status = 'Livré';
   p.history.push({ step: 'Livré', time: `Aujourd'hui · ${nowShort()}` });
-  saveState(); closeSheet(); toast('Réception confirmée !', 'success'); renderAll();
+  saveState();
+  await supaUpsertParcel(p);
+  closeSheet(); toast('Réception confirmée !', 'success'); renderAll();
 }
 
 function renderClientMarketplace() {
@@ -2505,9 +2678,18 @@ function submitMobileBooking(e) {
     status: 'En attente',
     date: new Date().toISOString().slice(0,10)
   });
+  const newRes = state.reservations[0];
   saveState();
-  supaSaveReservation(state.reservations[0]);
-  toast(`Réservation ${trackingNumber} enregistrée !`, 'success');
+  supaSaveReservation(newRes).then(r => {
+    if (r && r.ok && r.data) {
+      newRes.dbId = r.data.id;
+      newRes.clientId = r.data.client_id;
+      saveState();
+      toast(`Réservation ${trackingNumber} enregistrée dans le cloud !`, 'success');
+    } else if (r && r.error) {
+      toast('Erreur sauvegarde réservation : ' + r.error, 'error');
+    }
+  });
   setTab('home');
 }
 
@@ -2515,13 +2697,16 @@ function toggleFavorite(agencyId, reopenSheet = false) {
   if (!state.favoriteAgencies) state.favoriteAgencies = [];
   const idx = state.favoriteAgencies.indexOf(agencyId);
   const ag = (state.agencies || []).find(a => a.id === agencyId);
+  let added = false;
   if (idx >= 0) {
     state.favoriteAgencies.splice(idx, 1);
     toast(`${ag ? ag.name : 'Agence'} retiré des favoris.`, 'info');
   } else {
     state.favoriteAgencies.push(agencyId);
+    added = true;
     toast(`${ag ? ag.name : 'Agence'} ajouté aux favoris !`, 'success');
   }
+  supaToggleFavorite(agencyId, added);
   saveState();
   renderAll();
   if (reopenSheet) openAgencySheet(agencyId);
@@ -2977,44 +3162,91 @@ function submitClientReview(e, tracking) {
     ag.reviews = (ag.reviews || 0) + 1;
   }
   saveState();
+  supaUpsertParcel(p);
+  if (ag) supaInsertReview(ag.id, p.dbId, Number(fd.get('rating')), String(fd.get('text')).trim());
   closeSheet();
   toast('Merci ! Votre avis est publié sur le profil du transitaire.', 'success');
   renderAll();
 }
 
+function copyWarehouseAddress(whId, lang) {
+  const w = (state.warehouses || []).find(x => String(x.id) === String(whId));
+  if (!w) { toast('Adresse introuvable.', 'error'); return; }
+  if (lang === 'cn') {
+    const txt = [w.cn || '', w.phone || ''].filter(Boolean).join(' ').trim();
+    if (!txt) { toast('Adresse chinoise non renseignée.', 'error'); return; }
+    copyText(txt, 'Adresse chinoise copiée !');
+  } else {
+    const txt = [w.address || '', w.phone ? ('Tel: ' + w.phone) : ''].filter(Boolean).join('\n').trim();
+    if (!txt) { toast('Adresse anglaise non renseignée.', 'error'); return; }
+    copyText(txt, 'Adresse EN copiée !');
+  }
+}
+
 function renderWarehouses() {
   const fromAgency = !!state.warehouseBackAgencyId;
+  const targetAgencyId = state.warehouseBackAgencyId || state.selectedAgencyId || '';
+  const ag = (state.agencies || []).find(a => a.id === targetAgencyId);
+  const allWh = state.warehouses || [];
+  const filteredWh = targetAgencyId ? allWh.filter(w => w.agencyId === targetAgencyId) : allWh;
+  const waDigits = ag ? String(ag.whatsapp || '').replace(/\D/g, '') : '';
+  const waUrl = waDigits ? ('https://wa.me/' + waDigits + '?text=' + encodeURIComponent('Bonjour ' + (ag ? ag.name : 'IFLOG') + ", pouvez-vous m'envoyer l'adresse complète de votre entrepôt en Chine (EN et Chinois) ?")) : '';
+
   return `
     <div class="px-5 pt-2 pb-6 space-y-4">
       <button onclick="backFromWarehouses()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white border border-slate-200/80 shadow-sm text-[#0f2532] font-bold text-xs hover:bg-slate-50 active:scale-95 transition">
         <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> ${fromAgency ? 'Retour au profil' : 'Retour'}
       </button>
       <div class="px-0.5">
-        <h2 class="font-display text-base font-extrabold text-[#0f2532]">${(() => {
-          const ag = (state.agencies || []).find(a => a.id === (state.warehouseBackAgencyId || state.selectedAgencyId));
-          return ag ? 'Entrepôts · ' + esc(ag.name) : "Adresses d'entrepôts";
-        })()}</h2>
-        <p class="text-xs text-slate-500 mt-0.5">Copiez l'adresse chinoise pour votre fournisseur (1688, Alibaba, Taobao).</p>
+        <h2 class="font-display text-base font-extrabold text-[#0f2532]">${ag ? 'Entrepôts · ' + esc(ag.name) : "Adresses d'entrepôts"}</h2>
+        <p class="text-xs text-slate-500 mt-0.5">Copiez l'adresse anglaise ou chinoise pour votre fournisseur (1688, Alibaba, Taobao).</p>
       </div>
-      ${state.warehouses.map(w => `
+      ${filteredWh.length ? filteredWh.map(w => `
         <div class="card-ui rounded-3xl p-4 space-y-3 text-xs">
           <div class="flex items-start justify-between gap-2">
             <div>
-              <div class="font-display font-bold text-sm text-[#0f2532] dark:text-white">${esc(w.name)}</div>
-              <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${esc(w.recipient)} · ${esc(w.phone)}</div>
+              <div class="font-display font-bold text-sm text-[#0f2532]">${esc(w.name || 'Entrepôt Chine')}</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">${esc(w.recipient || '')}${w.phone ? ' · ' + esc(w.phone) : ''}</div>
             </div>
-            <span class="px-2 py-0.5 rounded-full bg-[#ee813c]/15 text-[#ee813c] text-[10px] font-bold">${esc(w.tag)}</span>
+            <span class="px-2 py-0.5 rounded-full bg-[#ee813c]/15 text-[#ee813c] text-[10px] font-bold shrink-0">${esc(w.tag || 'Aérien & Maritime')}</span>
           </div>
-          <div class="p-3.5 rounded-2xl surface-muted space-y-2">
-            <div class="text-slate-600 dark:text-slate-300 leading-relaxed">${esc(w.address)}</div>
-            <div class="pt-2 border-t border-slate-200 dark:border-white/10 font-semibold leading-relaxed">${esc(w.cn)}</div>
+          <div class="p-3.5 rounded-2xl surface-muted space-y-2.5">
+            <div>
+              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-0.5">Adresse en anglais (EN)</div>
+              <div class="text-slate-700 leading-relaxed select-all">${esc(w.address || 'Non renseignée')}</div>
+            </div>
+            <div class="pt-2.5 border-t border-slate-200">
+              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-0.5">Adresse en chinois (中文)</div>
+              <div class="font-semibold text-[#0f2532] leading-relaxed select-all">${esc(w.cn || 'Non renseignée')}</div>
+            </div>
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <button onclick="copyText(${JSON.stringify(w.address).replace(/"/g,'&quot;')}, 'Adresse EN copiée !')" class="py-2.5 rounded-xl border border-slate-200 dark:border-white/15 font-bold hover:bg-slate-50 dark:hover:bg-white/5 transition">Copier EN</button>
-            <button onclick="copyText(${JSON.stringify(w.cn + ' ' + w.phone).replace(/"/g,'&quot;')}, 'Adresse chinoise copiée !')" class="py-2.5 rounded-xl bg-[#0f2532] dark:bg-[#ee813c] text-white font-bold transition">Copier 中文</button>
+            <button type="button" onclick="copyWarehouseAddress('${esc(w.id)}', 'en')" class="py-2.5 px-2 rounded-xl border border-slate-200 bg-white text-[#0f2532] font-bold hover:bg-slate-50 active:scale-[0.98] transition inline-flex items-center justify-center gap-1.5">
+              <i data-lucide="copy" class="w-3.5 h-3.5 text-[#ee813c]"></i> Copier EN
+            </button>
+            <button type="button" onclick="copyWarehouseAddress('${esc(w.id)}', 'cn')" class="py-2.5 px-2 rounded-xl bg-[#0f2532] text-white font-bold hover:opacity-95 active:scale-[0.98] transition inline-flex items-center justify-center gap-1.5">
+              <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copier 中文
+            </button>
           </div>
         </div>
-      `).join('')}
+      `).join('') : `
+        <div class="card-ui rounded-3xl p-6 text-center space-y-3">
+          <div class="w-12 h-12 rounded-2xl bg-[#ee813c]/12 text-[#ee813c] flex items-center justify-center mx-auto">
+            <i data-lucide="warehouse" class="w-6 h-6"></i>
+          </div>
+          <div class="space-y-1">
+            <div class="font-display font-bold text-sm text-[#0f2532]">Aucune adresse d'entrepôt enregistrée</div>
+            <p class="text-xs text-slate-500 leading-relaxed">
+              ${ag ? '<strong>' + esc(ag.name) + '</strong>' : 'Ce transitaire'} n'a pas encore ajouté d'entrepôt dans son espace <strong>Agence</strong>.
+            </p>
+          </div>
+          ${waUrl ? `
+            <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 px-4 rounded-xl bg-[#25D366]/12 border border-[#25D366]/35 text-[#128c45] font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-[#25D366]/20 transition">
+              <i data-lucide="message-circle" class="w-4 h-4"></i> Demander l'adresse sur WhatsApp
+            </a>
+          ` : ''}
+        </div>
+      `}
     </div>`;
 }
 
@@ -3176,10 +3408,12 @@ function handleScan(code) {
     }
     const res = state.reservations.find(r => r.trackingNumber.toLowerCase() === code.toLowerCase());
     if (res) {
+      const myAg = getMyForwarderAgency();
       const p = {
         tracking: res.trackingNumber,
-        agencyId: res.agencyId || 'ag-1',
+        agencyId: isValidUuid(res.agencyId) ? res.agencyId : (myAg ? myAg.id : ''),
         agencyName: getAgencyName(res),
+        clientId: res.clientId || null,
         ownerName: res.clientName,
         whatsapp: res.whatsapp,
         hasAccount: true,
@@ -3194,6 +3428,10 @@ function handleScan(code) {
       };
       state.parcels.unshift(p);
       saveState(); renderAll();
+      supaUpsertParcel(p).then(r => {
+        if (!r || !r.ok) toast('Erreur sauvegarde colis : ' + ((r && r.error) || 'inconnue'), 'error');
+        else saveState();
+      });
       openWaSheet(p, info.target);
       return;
     }
@@ -3207,8 +3445,11 @@ function handleScan(code) {
   }
   existing.status = info.target;
   existing.history.push({ step: info.target, time: `Aujourd'hui · ${nowShort()}` });
-  supaUpsertParcel(existing);
   saveState(); renderAll();
+  supaUpsertParcel(existing).then(r => {
+    if (!r || !r.ok) toast('Erreur mise à jour colis : ' + ((r && r.error) || 'inconnue'), 'error');
+    else saveState();
+  });
   openWaSheet(existing, info.target);
 }
 
@@ -3292,10 +3533,11 @@ function submitUnknown(e, code) {
   e.preventDefault();
   const fd = new FormData(e.target);
   const chosenMode = String(fd.get('mode') || '').trim() || 'Non précisé';
+  const myAg = getMyForwarderAgency();
   const p = {
     tracking: code.toUpperCase(),
-    agencyId: 'ag-1',
-    agencyName: (state.session && state.session.agencyName) || (state.agencies[0] ? state.agencies[0].name : 'IFLOG'),
+    agencyId: myAg ? myAg.id : '',
+    agencyName: (myAg && myAg.name) || (state.session && state.session.agencyName) || 'IFLOG',
     ownerName: fd.get('name'),
     whatsapp: fd.get('wa'),
     hasAccount: false,
@@ -3309,7 +3551,10 @@ function submitUnknown(e, code) {
     incidents: []
   };
   state.parcels.unshift(p);
-  supaUpsertParcel(p);
+  supaUpsertParcel(p).then(r => {
+    if (!r || !r.ok) toast('Erreur sauvegarde colis : ' + ((r && r.error) || 'inconnue'), 'error');
+    else saveState();
+  });
   pushNotification({
     role: 'client',
     title: `Colis ${p.tracking} reçu en Chine`,
@@ -3494,6 +3739,9 @@ function updateFwdResStatus(id, status) {
   if (!r) return;
   r.status = status;
   saveState();
+  supaUpdateReservationStatus(r).then(res => {
+    if (!res || !res.ok) toast('Erreur sauvegarde statut : ' + ((res && res.error) || 'inconnue'), 'error');
+  });
   toast(`Réservation ${id} : ${status}`, status === 'Acceptée' ? 'success' : 'warning');
   renderAll();
 }
@@ -3565,6 +3813,9 @@ function toggleFwdWarehouse(idx) {
   if (!w) return;
   w.active = w.active === false ? true : false;
   saveState();
+  supaToggleWarehouse(w).then(r => {
+    if (r && r.error) toast('Erreur mise à jour entrepôt : ' + r.error, 'error');
+  });
   toast(`Entrepôt ${w.name} : ${w.active ? 'Actif' : 'Inactif'}`, 'info');
   renderAll();
 }
@@ -3603,10 +3854,12 @@ function openAddWarehouseSheet() {
   `);
 }
 
-function submitFwdWarehouse(e) {
+async function submitFwdWarehouse(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
-  state.warehouses.unshift({
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Enregistrement...'; }
+  const wh = {
     name: String(fd.get('name')).trim(),
     tag: String(fd.get('tag') || 'Entrepôt Chine').trim(),
     address: String(fd.get('address')).trim(),
@@ -3614,15 +3867,24 @@ function submitFwdWarehouse(e) {
     phone: String(fd.get('phone')).trim(),
     recipient: String(fd.get('recipient')).trim(),
     active: true
-  });
-  saveState();
-  closeSheet();
-  toast('Nouvel entrepôt ajouté !', 'success');
-  renderAll();
+  };
+  const r = await supaInsertWarehouse(wh);
+  if (r && r.ok && r.data) {
+    wh.id = r.data.id;
+    wh.agencyId = r.agencyId;
+    state.warehouses.unshift(wh);
+    saveState();
+    closeSheet();
+    toast('Entrepôt enregistré dans le cloud !', 'success');
+    renderAll();
+  } else {
+    if (btn) { btn.disabled = false; btn.textContent = "Enregistrer l'entrepôt"; }
+    toast("Impossible d'enregistrer l'entrepôt : " + ((r && r.error) || 'Erreur inconnue'), 'error');
+  }
 }
 
 function renderForwarderRates() {
-  const ag = state.agencies[0];
+  const ag = getMyForwarderAgency() || { rateCards: null };
   const rc = ag.rateCards || {
     airNormal: { delay: '12 - 14 jours', price: '19 $/kg' },
     airExpress: { delay: '3 - 7 jours', price: '22 $/kg' },
@@ -3697,18 +3959,24 @@ function renderForwarderRates() {
     </div>`;
 }
 
-function saveForwarderRates(e) {
+async function saveForwarderRates(e) {
   e.preventDefault();
   const fd = new FormData(e.target);
-  const ag = state.agencies[0];
+  const ag = await supaEnsureForwarderAgency();
+  if (!ag) { toast('Agence introuvable. Reconnectez-vous.', 'error'); return; }
   ag.rateCards = {
-    airNormal: { delay: fd.get('airNormalDelay'), price: fd.get('airNormalPrice') },
-    airExpress: { delay: fd.get('airExpressDelay'), price: fd.get('airExpressPrice') },
-    sea: { delay: fd.get('seaDelay'), price: fd.get('seaPrice') }
+    airNormal: { delay: String(fd.get('airNormalDelay') || '').trim(), price: String(fd.get('airNormalPrice') || '').trim() },
+    airExpress: { delay: String(fd.get('airExpressDelay') || '').trim(), price: String(fd.get('airExpressPrice') || '').trim() },
+    sea: { delay: String(fd.get('seaDelay') || '').trim(), price: String(fd.get('seaPrice') || '').trim() }
   };
-  ag.priceRange = `${ag.rateCards.airNormal.price} · ${ag.rateCards.airExpress.price} · ${ag.rateCards.sea.price}`;
+  ag.priceRange = 'Aérien ' + ag.rateCards.airNormal.price + ' · Express ' + ag.rateCards.airExpress.price + ' · Maritime ' + ag.rateCards.sea.price;
   saveState();
-  toast('Tarifs mis à jour sur votre profil public !', 'success');
+  const r = await supaSaveAgencyRates(ag);
+  if (r && r.ok) {
+    toast('Tarifs enregistrés sur votre profil public !', 'success');
+  } else {
+    toast('Erreur sauvegarde tarifs : ' + ((r && r.error) || 'inconnue'), 'error');
+  }
   renderAll();
 }
 
