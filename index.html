@@ -1396,7 +1396,32 @@ async function bootLiveSession() {
       renderAll();
       return;
     }
-    const { data: prof } = await supabaseClient.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+    let { data: prof } = await supabaseClient.from('profiles').select('*').eq('id', session.user.id).maybeSingle();
+    if (!prof) {
+      const meta = session.user.user_metadata || {};
+      const metaRole = meta.role || 'client';
+      const { data: createdProf } = await supabaseClient.from('profiles').upsert({
+        id: session.user.id,
+        role: metaRole,
+        full_name: meta.full_name || (session.user.email || '').split('@')[0] || 'Utilisateur',
+        whatsapp: meta.whatsapp || '',
+        email: session.user.email
+      }).select().single();
+      prof = createdProf;
+      if (metaRole === 'forwarder' && meta.agency_name) {
+        const { data: existingAg } = await supabaseClient.from('agencies').select('id').eq('owner_id', session.user.id).maybeSingle();
+        if (!existingAg) {
+          await supabaseClient.from('agencies').insert({
+            owner_id: session.user.id,
+            name: meta.agency_name,
+            city: meta.city || 'Kinshasa',
+            country: meta.country || 'RDC',
+            whatsapp: meta.whatsapp || '',
+            verified: false
+          });
+        }
+      }
+    }
     if (prof) {
       state.session = {
         userId: session.user.id,
@@ -1447,7 +1472,7 @@ async function submitAuth(e, role) {
       const { data, error } = await supabaseClient.auth.signUp({
         email,
         password,
-        options: { data: { role, full_name: name, whatsapp, agency_name: agencyName } }
+        options: { data: { role, full_name: name, whatsapp, agency_name: agencyName, city, country } }
       });
       if (error) throw error;
 
@@ -1496,9 +1521,35 @@ async function submitAuth(e, role) {
       if (error) throw error;
 
       const userId = data.user.id;
-      const { data: prof } = await supabaseClient.from('profiles').select('*').eq('id', userId).maybeSingle();
+      let { data: prof } = await supabaseClient.from('profiles').select('*').eq('id', userId).maybeSingle();
       if (!prof) {
-        throw new Error('Profil introuvable. Inscrivez-vous d’abord.');
+        // Auto-creation du profil si l'inscription avait eu lieu avant confirmation e-mail
+        const meta = data.user.user_metadata || {};
+        const metaRole = meta.role || role;
+        const metaName = meta.full_name || (data.user.email || '').split('@')[0] || 'Utilisateur';
+        const metaWa = meta.whatsapp || '';
+        const { data: createdProf, error: cErr } = await supabaseClient.from('profiles').upsert({
+          id: userId,
+          role: metaRole,
+          full_name: metaName,
+          whatsapp: metaWa,
+          email: data.user.email
+        }).select().single();
+        if (cErr) throw cErr;
+        prof = createdProf;
+        if (metaRole === 'forwarder' && meta.agency_name) {
+          const { data: existingAg } = await supabaseClient.from('agencies').select('id').eq('owner_id', userId).maybeSingle();
+          if (!existingAg) {
+            await supabaseClient.from('agencies').insert({
+              owner_id: userId,
+              name: meta.agency_name,
+              city: meta.city || 'Kinshasa',
+              country: meta.country || 'RDC',
+              whatsapp: metaWa,
+              verified: false
+            });
+          }
+        }
       }
       if (prof.role !== role) {
         await supabaseClient.auth.signOut();
@@ -1521,7 +1572,20 @@ async function submitAuth(e, role) {
       saveState(); renderAll();
     }
   } catch (err) {
-    toast(err.message || 'Erreur de connexion.', 'error');
+    const rawMsg = String(err && err.message || '');
+    if (rawMsg.toLowerCase().includes('already registered')) {
+      toast('Cet e-mail existe déjà. Utilisez l’onglet Connexion.', 'warning');
+      state.authMode = 'login';
+      renderAll();
+    } else if (rawMsg.toLowerCase().includes('invalid login credentials')) {
+      toast('E-mail ou mot de passe incorrect.', 'error');
+    } else if (rawMsg.toLowerCase().includes('email not confirmed')) {
+      toast('Confirmez d’abord votre e-mail ou désactivez Confirm email dans Supabase.', 'warning');
+    } else if (rawMsg.toLowerCase().includes('failed to fetch')) {
+      toast('Impossible de joindre Supabase. Vérifiez votre connexion internet.', 'error');
+    } else {
+      toast(rawMsg || 'Erreur de connexion.', 'error');
+    }
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = state.authMode === 'register' ? 'Créer mon compte' : 'Accéder à mon espace'; }
   }
