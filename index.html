@@ -497,6 +497,79 @@ async function supaToggleWarehouse(wh) {
   }
 }
 
+const AGENCY_BRAND_COLORS = [
+  { hex: '#0f2532', label: 'Marine' },
+  { hex: '#ee813c', label: 'Orange' },
+  { hex: '#059669', label: 'Émeraude' },
+  { hex: '#2563eb', label: 'Bleu royal' },
+  { hex: '#4f46e5', label: 'Indigo' },
+  { hex: '#7c3aed', label: 'Violet' },
+  { hex: '#dc2626', label: 'Rubis' },
+  { hex: '#0d9488', label: 'Sarcelle' }
+];
+
+function getAgencyBrandColor(ag) {
+  const c = (ag && ag.brandColor) || '';
+  return /^#[0-9a-f]{6}$/i.test(c) ? c : '#0f2532';
+}
+
+function getAgencyLocalMeta(agId) {
+  try {
+    const map = JSON.parse(localStorage.getItem('iflog_agency_meta_v1') || '{}');
+    return (agId && map[agId]) ? map[agId] : {};
+  } catch (e) { return {}; }
+}
+
+function saveAgencyLocalMeta(agId, meta) {
+  if (!agId) return;
+  try {
+    const map = JSON.parse(localStorage.getItem('iflog_agency_meta_v1') || '{}');
+    map[agId] = Object.assign({}, map[agId] || {}, meta);
+    localStorage.setItem('iflog_agency_meta_v1', JSON.stringify(map));
+  } catch (e) {}
+}
+
+function renderAgencyLogoHtml(ag, sizeCls = 'w-11 h-11 rounded-2xl', txtCls = 'text-sm', extraCls = '') {
+  const color = getAgencyBrandColor(ag);
+  const logo = ag && ag.logoUrl ? ag.logoUrl : '';
+  if (logo) {
+    return `<div class="${sizeCls} overflow-hidden shrink-0 bg-white border border-slate-200/70 shadow-sm ${extraCls}"><img src="${esc(logo)}" alt="${esc((ag && ag.name) || 'Logo')}" class="w-full h-full object-cover" /></div>`;
+  }
+  return `<div class="${sizeCls} text-white font-display font-extrabold flex items-center justify-center shrink-0 shadow-sm ${txtCls} ${extraCls}" style="background:${color};">${esc((ag && ag.code) || initials((ag && ag.name) || 'AG'))}</div>`;
+}
+
+async function supaUpdateAgencyProfile(ag) {
+  if (!supabaseReady || !supabaseClient || !ag || !isValidUuid(ag.id)) {
+    return { ok: false, error: 'Agence introuvable.' };
+  }
+  const basePayload = {
+    name: ag.name,
+    city: ag.city,
+    country: ag.country,
+    whatsapp: ag.whatsapp
+  };
+  const fullPayload = Object.assign({}, basePayload, {
+    logo_url: ag.logoUrl || null,
+    brand_color: getAgencyBrandColor(ag),
+    description: ag.desc || null,
+    cities_served: Array.isArray(ag.citiesServed) ? ag.citiesServed : [],
+    countries_served: Array.isArray(ag.countriesServed) ? ag.countriesServed : [],
+    routes: Array.isArray(ag.routes) ? ag.routes : []
+  });
+  try {
+    let { error } = await supabaseClient.from('agencies').update(fullPayload).eq('id', ag.id);
+    if (error && (String(error.message || '').includes('column') || String(error.code || '') === '42703')) {
+      const retry = await supabaseClient.from('agencies').update(basePayload).eq('id', ag.id);
+      if (retry.error) return { ok: false, error: retry.error.message };
+      return { ok: true, partial: true };
+    }
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, partial: false };
+  } catch (err) {
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
+}
+
 async function supaSaveAgencyRates(ag) {
   if (!supabaseReady || !supabaseClient || !ag || !isValidUuid(ag.id)) return { ok: false, error: 'Agence introuvable.' };
   try {
@@ -1060,6 +1133,63 @@ function getOnboardingSlides(role) {
   ];
 }
 
+function enterGuestMode(role) {
+  const r = role === 'forwarder' ? 'forwarder' : 'client';
+  state.session = {
+    isGuest: true,
+    role: r,
+    userId: null,
+    name: 'Visiteur',
+    whatsapp: '',
+    agencyName: r === 'forwarder' ? 'Mode découverte' : ''
+  };
+  state.tab = r === 'forwarder' ? 'scanner' : 'home';
+  state.myIflogTab = 'profile';
+  state.agencySubTab = 'profile';
+  saveState();
+  renderAll();
+  if (supabaseReady && supabaseClient) loadLiveSupabaseData();
+}
+
+function openAuthFromGuest(mode = 'login', roleOverride = null) {
+  closeSheet();
+  const r = roleOverride || (state.session && state.session.role) || 'client';
+  state.session = null;
+  state.authStep = r === 'forwarder' ? 'forwarder_form' : 'client_form';
+  state.authMode = mode === 'register' ? 'register' : 'login';
+  renderAll();
+}
+
+function requireAuth(actionLabel = 'effectuer cette action', roleOverride = null) {
+  if (state.session && !state.session.isGuest && state.session.userId) return true;
+  const r = roleOverride || (state.session && state.session.role) || 'client';
+  openSheet('Connexion requise', `
+    <div class="space-y-4 text-xs text-center py-1">
+      <div class="w-14 h-14 rounded-2xl bg-[#ee813c]/12 text-[#ee813c] flex items-center justify-center mx-auto">
+        <i data-lucide="lock" class="w-7 h-7"></i>
+      </div>
+      <div class="space-y-1.5 px-2">
+        <h3 class="font-display text-base font-extrabold text-[#0f2532]">Connectez-vous pour continuer</h3>
+        <p class="text-slate-500 leading-relaxed">
+          La navigation est libre, mais un compte gratuit est nécessaire pour <strong>${esc(actionLabel)}</strong> et sauvegarder votre suivi.
+        </p>
+      </div>
+      <div class="space-y-2 pt-1">
+        <button type="button" onclick="openAuthFromGuest('login', '${r}')" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-sm shadow-lg shadow-[#ee813c]/25 transition">
+          Se connecter
+        </button>
+        <button type="button" onclick="openAuthFromGuest('register', '${r}')" class="w-full py-3 rounded-2xl border border-slate-200 bg-white text-[#0f2532] font-bold text-xs hover:bg-slate-50 transition">
+          Créer un compte gratuit
+        </button>
+        <button type="button" onclick="closeSheet()" class="w-full py-2 text-[11px] font-semibold text-slate-400 hover:text-slate-600 transition">
+          Continuer à explorer
+        </button>
+      </div>
+    </div>
+  `);
+  return false;
+}
+
 function startRoleOnboarding(role) {
   state.authStep = role === 'forwarder' ? 'forwarder_intro' : 'client_intro';
   state.authSlide = 0;
@@ -1071,16 +1201,12 @@ function nextOnboardingSlide(role) {
     state.authSlide += 1;
     renderAll();
   } else {
-    state.authStep = role === 'forwarder' ? 'forwarder_form' : 'client_form';
-    state.authMode = 'login';
-    renderAll();
+    enterGuestMode(role);
   }
 }
 
 function skipOnboardingToAuth(role) {
-  state.authStep = role === 'forwarder' ? 'forwarder_form' : 'client_form';
-  state.authMode = 'login';
-  renderAll();
+  enterGuestMode(role);
 }
 
 function renderAuthScreen() {
@@ -1302,6 +1428,9 @@ function renderAuthScreen() {
         <button onclick="state.authStep='choose'; renderAll();" class="inline-flex items-center gap-1.5 text-xs font-bold text-[#0f2532] bg-white border border-slate-200/80 shadow-sm px-3.5 py-2 rounded-full hover:bg-slate-50 transition">
           <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Changer
         </button>
+        <button onclick="enterGuestMode('${isClient ? 'client' : 'forwarder'}')" class="inline-flex items-center gap-1 text-[11px] font-bold text-[#ee813c] hover:underline px-2 py-1">
+          Explorer sans compte
+        </button>
         <span class="px-3.5 py-1.5 rounded-full bg-[#ee813c]/12 text-[#ee813c] border border-[#ee813c]/25 text-[10px] font-bold uppercase tracking-wider">
           ${isClient ? 'Client' : 'Transitaire'}
         </span>
@@ -1398,6 +1527,7 @@ let supaRealtimeChannel = null;
 
 async function loadLiveSupabaseData() {
   if (!supabaseReady || !supabaseClient || !state.session) return;
+  const isGuest = !!state.session.isGuest;
   try {
     // 1. Agencies + warehouses + reviews
     const { data: agRows } = await supabaseClient.from('agencies').select('*').order('created_at', { ascending: false });
@@ -1414,11 +1544,20 @@ async function loadLiveSupabaseData() {
       const airExpressPrice = a.rate_air_express_price || '22 $/kg';
       const seaPrice = a.rate_sea_price || '450 $/CBM';
       const agencyName = a.name || 'Agence Transitaire';
+      const localMeta = getAgencyLocalMeta(a.id);
+      const brandColor = a.brand_color || localMeta.brandColor || '#0f2532';
+      const logoUrl = a.logo_url || localMeta.logoUrl || '';
+      const citiesServed = Array.isArray(a.cities_served) && a.cities_served.length ? a.cities_served : (Array.isArray(localMeta.citiesServed) && localMeta.citiesServed.length ? localMeta.citiesServed : [cityName, 'Guangzhou']);
+      const countriesServed = Array.isArray(a.countries_served) && a.countries_served.length ? a.countries_served : (Array.isArray(localMeta.countriesServed) && localMeta.countriesServed.length ? localMeta.countriesServed : [countryName, 'Chine']);
+      const routes = Array.isArray(a.routes) && a.routes.length ? a.routes : (Array.isArray(localMeta.routes) && localMeta.routes.length ? localMeta.routes : ['Guangzhou -> ' + cityName, 'Yiwu -> ' + cityName]);
+      const desc = a.description || localMeta.desc || a.bio || ('Agence de transit spécialisée entre la Chine et ' + cityName + ' (' + countryName + ').');
       return {
         id: a.id,
         ownerId: a.owner_id,
         code: initials(agencyName),
         color: agColors[i % agColors.length],
+        brandColor,
+        logoUrl,
         name: agencyName,
         city: cityName,
         country: countryName,
@@ -1429,11 +1568,11 @@ async function loadLiveSupabaseData() {
         parcelsHandled: 0,
         deliveryRate: '99%',
         modes: ['Aérien', 'Maritime'],
-        citiesServed: Array.isArray(a.cities_served) && a.cities_served.length ? a.cities_served : [cityName, 'Guangzhou'],
-        countriesServed: Array.isArray(a.countries_served) && a.countries_served.length ? a.countries_served : [countryName, 'Chine'],
-        routes: Array.isArray(a.routes) && a.routes.length ? a.routes : ['Guangzhou -> ' + cityName, 'Yiwu -> ' + cityName],
+        citiesServed,
+        countriesServed,
+        routes,
         priceRange: 'Aérien ' + airNormalPrice + ' · Express ' + airExpressPrice + ' · Maritime ' + seaPrice,
-        desc: a.description || a.bio || ('Agence de transit spécialisée entre la Chine et ' + cityName + ' (' + countryName + ').'),
+        desc,
         rateCards: {
           airNormal: { delay: a.rate_air_normal_delay || '12 - 14 jours', price: airNormalPrice },
           airExpress: { delay: a.rate_air_express_delay || '3 - 7 jours', price: airExpressPrice },
@@ -1460,6 +1599,12 @@ async function loadLiveSupabaseData() {
         recipient: w.recipient,
         active: w.active !== false
       }));
+    }
+
+    if (isGuest) {
+      saveState();
+      renderAll();
+      return;
     }
 
     // 2. Reservations (RLS scoped)
@@ -1567,6 +1712,11 @@ async function bootLiveSession() {
   try {
     const { data: { session } } = await supabaseClient.auth.getSession();
     if (!session || !session.user) {
+      if (state.session && state.session.isGuest) {
+        await loadLiveSupabaseData();
+        renderAll();
+        return;
+      }
       state.session = null;
       saveState();
       renderAll();
@@ -1797,6 +1947,10 @@ function openAccountSheet() {
 }
 
 function logout() {
+  if (state.session && state.session.isGuest) {
+    openAuthFromGuest('login', state.session.role);
+    return;
+  }
   if (supabaseReady && supabaseClient) { if (supaRealtimeChannel) { supabaseClient.removeChannel(supaRealtimeChannel); supaRealtimeChannel = null; } supabaseClient.auth.signOut().catch(() => {}); }
   stopCamera();
   closeSheet();
@@ -1817,6 +1971,7 @@ function stopCamera() {
 }
 
 async function startCamera() {
+  if (!requireAuth('activer la caméra de scan', 'forwarder')) return;
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     toast('Caméra non disponible ici. Utilise la saisie ou un test rapide.', 'warning');
     return;
@@ -1899,7 +2054,9 @@ function renderAll() {
   if (greetEl) greetEl.textContent = `Bonjour, ${firstName}`;
   const subEl = document.getElementById('header-sub');
   if (subEl) {
-    if (isClient) {
+    if (state.session.isGuest) {
+      subEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-[#ee813c]"></span><span>Mode visiteur · ${isClient ? 'Client' : 'Transitaire'}</span>`;
+    } else if (isClient) {
       const loc = (state.clientProfile && (state.clientProfile.city || state.clientProfile.country)) ? `${state.clientProfile.city || ''}${state.clientProfile.city && state.clientProfile.country ? ', ' : ''}${state.clientProfile.country || ''}` : 'Espace Client';
       subEl.innerHTML = `<i data-lucide="map-pin" class="w-3 h-3 text-[#ee813c]"></i><span>${esc(loc)}</span>`;
     } else {
@@ -2228,6 +2385,7 @@ function openIncidentSheet(tracking) {
 
 function submitFwdIncident(e, tracking) {
   e.preventDefault();
+  if (!requireAuth('signaler un incident', 'forwarder')) return;
   const fd = new FormData(e.target);
   const p = state.parcels.find(x => x.tracking === tracking);
   if (!p) return;
@@ -2240,6 +2398,7 @@ function submitFwdIncident(e, tracking) {
 }
 
 async function confirmDelivery(tracking) {
+  if (!requireAuth('confirmer la réception d\'un colis', 'client')) return;
   const p = state.parcels.find(x => x.tracking === tracking);
   if (!p) return;
   p.status = 'Livré';
@@ -2336,9 +2495,9 @@ function renderClientMarketplace() {
       <!-- Agency Cards -->
       <div class="space-y-3">
         ${filtered.length ? filtered.map(a => `
-          <div class="card-ui rounded-3xl p-4 space-y-3 text-xs">
+          <div class="card-ui rounded-3xl p-4 space-y-3 text-xs border-l-4" style="border-left-color:${getAgencyBrandColor(a)};">
             <div class="flex items-start gap-3">
-              <div class="w-11 h-11 rounded-2xl ${a.color} text-white font-display font-extrabold flex items-center justify-center shrink-0 text-sm shadow-sm">${esc(a.code)}</div>
+              ${renderAgencyLogoHtml(a, 'w-12 h-12 rounded-2xl', 'text-sm')}
               <div class="flex-1 min-w-0">
                 <div class="flex items-center gap-1.5 flex-wrap">
                   <span class="font-display font-bold text-sm text-[#0f2532] dark:text-white truncate">${esc(a.name)}</span>
@@ -2367,8 +2526,8 @@ function renderClientMarketplace() {
             </div>
 
             <div class="grid grid-cols-2 gap-2 pt-1">
-              <button onclick="openAgencySheet('${a.id}')" class="py-2.5 rounded-xl border border-slate-200 dark:border-white/15 font-bold hover:bg-slate-50 dark:hover:bg-white/5 transition">Voir profil</button>
-              <button onclick="bookWithAgency('${a.id}')" class="py-2.5 rounded-xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold shadow-sm transition">Réserver</button>
+              <button onclick="openAgencySheet('${a.id}')" class="py-2.5 rounded-xl border border-slate-200 font-bold text-[#0f2532] hover:bg-slate-50 transition">Voir profil</button>
+              <button onclick="bookWithAgency('${a.id}')" class="py-2.5 rounded-xl text-white font-bold shadow-sm transition" style="background:${getAgencyBrandColor(a)};">Réserver</button>
             </div>
           </div>
         `).join('') : `
@@ -2431,11 +2590,11 @@ function openAgencySheet(agencyId) {
       <button onclick="closeSheet()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F1F1F1] hover:bg-slate-200/80 text-[#0f2532] font-bold text-[11px] transition active:scale-95">
         <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Retour aux transitaires
       </button>
-      <!-- Hero Header -->
-      <div class="relative overflow-hidden rounded-2xl bg-[#0f2532] p-4 text-white">
-        <div class="absolute -right-6 -top-6 w-24 h-24 rounded-full bg-[#ee813c]/25 blur-xl"></div>
+      <!-- Hero Header (Brand Color Theme) -->
+      <div class="relative overflow-hidden rounded-2xl p-4 text-white shadow-md" style="background:linear-gradient(135deg, ${getAgencyBrandColor(a)} 0%, ${getAgencyBrandColor(a)}dd 100%);">
+        <div class="absolute -right-6 -top-6 w-28 h-28 rounded-full bg-white/15 blur-xl"></div>
         <div class="relative flex items-center gap-3.5">
-          <div class="w-14 h-14 rounded-2xl ${a.color} border border-white/20 text-white font-display font-extrabold flex items-center justify-center text-lg shadow-lg shrink-0">${esc(a.code)}</div>
+          ${renderAgencyLogoHtml(a, 'w-14 h-14 rounded-2xl border-2 border-white/40', 'text-lg', 'shadow-lg')}
           <div class="min-w-0 flex-1">
             <div class="flex items-center gap-1.5 flex-wrap">
               <h4 class="font-display font-extrabold text-base leading-tight truncate">${esc(a.name)}</h4>
@@ -2459,11 +2618,11 @@ function openAgencySheet(agencyId) {
 
       <!-- Primary Actions: Adresse d'entrepôt FIRST, Réserver right beside it -->
       <div class="grid grid-cols-2 gap-2.5">
-        <button onclick="openAgencyWarehouses('${a.id}')" class="py-3 px-2.5 rounded-xl bg-[#0f2532] dark:bg-white text-white dark:text-[#0f2532] font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition">
-          <i data-lucide="warehouse" class="w-4 h-4 text-[#ee813c]"></i>
+        <button onclick="openAgencyWarehouses('${a.id}')" class="py-3 px-2.5 rounded-xl bg-white border-2 font-bold flex items-center justify-center gap-1.5 shadow-sm active:scale-[0.98] transition" style="border-color:${getAgencyBrandColor(a)}; color:${getAgencyBrandColor(a)};">
+          <i data-lucide="warehouse" class="w-4 h-4"></i>
           <span class="truncate">Adresse d'entrepôt</span>
         </button>
-        <button onclick="bookWithAgency('${a.id}')" class="py-3 px-2.5 rounded-xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold flex items-center justify-center gap-1.5 shadow-md shadow-[#ee813c]/25 active:scale-[0.98] transition">
+        <button onclick="bookWithAgency('${a.id}')" class="py-3 px-2.5 rounded-xl text-white font-bold flex items-center justify-center gap-1.5 shadow-md active:scale-[0.98] transition" style="background:${getAgencyBrandColor(a)};">
           <i data-lucide="calendar-check" class="w-4 h-4"></i>
           <span>Réserver</span>
         </button>
@@ -2636,6 +2795,7 @@ function renderClientBook() {
 
 function submitMobileBooking(e) {
   e.preventDefault();
+  if (!requireAuth('enregistrer une réservation', 'client')) return;
   const fd = new FormData(e.target);
   const trackingNumber = String(fd.get('trackingNumber')).trim().toUpperCase();
   if (state.reservations.some(r => r.trackingNumber.toLowerCase() === trackingNumber.toLowerCase())) {
@@ -2694,6 +2854,7 @@ function submitMobileBooking(e) {
 }
 
 function toggleFavorite(agencyId, reopenSheet = false) {
+  if (!requireAuth('ajouter ce transitaire aux favoris', 'client')) return;
   if (!state.favoriteAgencies) state.favoriteAgencies = [];
   const idx = state.favoriteAgencies.indexOf(agencyId);
   const ag = (state.agencies || []).find(a => a.id === agencyId);
@@ -3146,6 +3307,7 @@ function openReviewSheet(tracking) {
 
 function submitClientReview(e, tracking) {
   e.preventDefault();
+  if (!requireAuth('publier un avis client', 'client')) return;
   const fd = new FormData(e.target);
   const p = (state.parcels || []).find(x => x.tracking === tracking);
   if (!p) return;
@@ -3380,6 +3542,7 @@ function renderForwarderScanner() {
 
 function submitScan(e) {
   e.preventDefault();
+  if (!requireAuth('scanner un colis', 'forwarder')) return;
   const inp = document.getElementById('scan-code');
   const code = inp.value.trim();
   if (!code) return;
@@ -3388,6 +3551,7 @@ function submitScan(e) {
 }
 
 function handleScan(code) {
+  if (!requireAuth('scanner un colis', 'forwarder')) return;
   const map = {
     reception_chine: { label: 'Réception Chine', target: "Reçu à l'entrepôt en Chine" },
     chargement: { label: 'Chargement', target: 'Chargé pour expédition' },
@@ -3735,6 +3899,7 @@ function renderForwarderReservations() {
 }
 
 function updateFwdResStatus(id, status) {
+  if (!requireAuth('accepter ou refuser une réservation', 'forwarder')) return;
   const r = (state.reservations || []).find(x => x.id === id);
   if (!r) return;
   r.status = status;
@@ -3746,60 +3911,506 @@ function updateFwdResStatus(id, status) {
   renderAll();
 }
 
-function renderForwarderAgency() {
-  const sub = state.agencySubTab || 'warehouses';
-  const tabs = [
-    { id: 'warehouses', label: 'Entrepôts', count: (state.warehouses || []).length },
-    { id: 'rates', label: 'Tarifs' },
-    { id: 'walogs', label: 'WhatsApp', count: (state.waLogs || []).length }
-  ];
+function getAgencyClientsList() {
+  const map = new Map();
+  const norm = (s) => String(s || '').replace(/[^0-9]/g, '') || String(s || '').trim().toLowerCase();
+  (state.parcels || []).forEach(p => {
+    const key = norm(p.whatsapp || p.ownerName);
+    if (!key) return;
+    if (!map.has(key)) {
+      map.set(key, { name: p.ownerName || 'Client', whatsapp: p.whatsapp || '', city: p.destination || '', parcels: 0, weight: 0, reservations: 0, delivered: 0, lastDate: '' });
+    }
+    const c = map.get(key);
+    c.parcels += 1;
+    c.weight += Number(p.weight || 0);
+    if (p.status === 'Livré') c.delivered += 1;
+    if (p.ownerName && c.name === 'Client') c.name = p.ownerName;
+    if (p.whatsapp && !c.whatsapp) c.whatsapp = p.whatsapp;
+    if (p.destination && !c.city) c.city = p.destination;
+    const d = (p.history && p.history.length ? p.history[p.history.length - 1].time : '') || '';
+    if (d) c.lastDate = d;
+  });
+  (state.reservations || []).forEach(r => {
+    const key = norm(r.whatsapp || r.clientName);
+    if (!key) return;
+    if (!map.has(key)) {
+      map.set(key, { name: r.clientName || 'Client', whatsapp: r.whatsapp || '', city: r.destination || '', parcels: 0, weight: 0, reservations: 0, delivered: 0, lastDate: r.date || '' });
+    }
+    const c = map.get(key);
+    c.reservations += 1;
+    if (!c.city && r.destination) c.city = r.destination;
+    if (!c.lastDate && r.date) c.lastDate = r.date;
+  });
+  return Array.from(map.values()).sort((a, b) => (b.parcels + b.reservations) - (a.parcels + a.reservations));
+}
 
-  let content = '';
-  if (sub === 'warehouses') {
-    content = `
-      <div class="space-y-3">
-        <button onclick="openAddWarehouseSheet()" class="w-full py-3 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-xs shadow-md shadow-[#ee813c]/25 flex items-center justify-center gap-2">
-          <i data-lucide="plus-circle" class="w-4 h-4"></i> Ajouter un entrepôt
+function csvEscape(v) {
+  const s = String(v === undefined || v === null ? '' : v).replace(/"/g, '""');
+  return '"' + s + '"';
+}
+
+function downloadExcelCsv(filename, headers, rows) {
+  const lines = [headers.map(csvEscape).join(';')];
+  rows.forEach(r => lines.push(r.map(csvEscape).join(';')));
+  const bom = '\uFEFF';
+  const blob = new Blob([bom + lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  toast('Export Excel téléchargé : ' + filename, 'success');
+}
+
+function exportAgencyClientsCsv() {
+  if (!requireAuth('exporter la liste des clients', 'forwarder')) return;
+  const clients = getAgencyClientsList();
+  if (!clients.length) { toast('Aucun client à exporter pour le moment.', 'warning'); return; }
+  const agName = (getMyForwarderAgency() || {}).name || 'IFLOG';
+  const dateStr = new Date().toISOString().slice(0, 10);
+  downloadExcelCsv(
+    'IFLOG_Clients_' + agName.replace(/[^a-zA-Z0-9]/g, '_') + '_' + dateStr + '.csv',
+    ['Nom du client', 'WhatsApp', 'Destination', 'Colis', 'Poids total (kg)', 'Livres', 'Reservations', 'Derniere activite'],
+    clients.map(c => [c.name, c.whatsapp, c.city, c.parcels, c.weight.toFixed(1), c.delivered, c.reservations, c.lastDate])
+  );
+}
+
+function exportAgencyParcelsCsv() {
+  if (!requireAuth('exporter les colis', 'forwarder')) return;
+  const list = state.parcels || [];
+  if (!list.length) { toast('Aucun colis à exporter pour le moment.', 'warning'); return; }
+  const agName = (getMyForwarderAgency() || {}).name || 'IFLOG';
+  const dateStr = new Date().toISOString().slice(0, 10);
+  downloadExcelCsv(
+    'IFLOG_Colis_' + agName.replace(/[^a-zA-Z0-9]/g, '_') + '_' + dateStr + '.csv',
+    ['Tracking', 'Client', 'WhatsApp', 'Destination', 'Mode', 'Poids (kg)', 'Statut', 'Incidents'],
+    list.map(p => [p.tracking, p.ownerName, p.whatsapp, p.destination, p.mode, p.weight || 0, p.status, (p.incidents || []).length])
+  );
+}
+
+function exportAgencyStatsCsv() {
+  if (!requireAuth('exporter les statistiques', 'forwarder')) return;
+  const parcels = state.parcels || [];
+  const res = state.reservations || [];
+  const clients = getAgencyClientsList();
+  const ag = getMyForwarderAgency() || {};
+  const totalWeight = parcels.reduce((s, p) => s + Number(p.weight || 0), 0);
+  const countStatus = (st) => parcels.filter(p => p.status === st).length;
+  const dateStr = new Date().toISOString().slice(0, 10);
+  downloadExcelCsv(
+    'IFLOG_Statistiques_' + (ag.name || 'Agence').replace(/[^a-zA-Z0-9]/g, '_') + '_' + dateStr + '.csv',
+    ['Indicateur', 'Valeur'],
+    [
+      ['Agence', ag.name || 'Mon Agence'],
+      ['Date du rapport', dateStr],
+      ['Total clients uniques', clients.length],
+      ['Total reservations', res.length],
+      ['Reservations en attente', res.filter(r => r.status === 'En attente').length],
+      ['Reservations acceptees', res.filter(r => r.status === 'Acceptée').length],
+      ['Total colis enregistres', parcels.length],
+      ['Poids total (kg)', totalWeight.toFixed(1)],
+      ['Recus en Chine', countStatus("Reçu à l'entrepôt en Chine")],
+      ['Charges pour expedition', countStatus('Chargé pour expédition')],
+      ['Prets pour retrait', countStatus('Prêt pour retrait')],
+      ['Livres', countStatus('Livré')],
+      ['Entrepots actifs', (state.warehouses || []).filter(w => w.active !== false).length]
+    ]
+  );
+}
+
+function updateAgencyClientQuery(val) {
+  state.agencyClientQuery = val;
+  renderAll();
+  const el = document.getElementById('agency-client-search');
+  if (el) { el.focus(); el.setSelectionRange(val.length, val.length); }
+}
+
+function setAgencyBrandColor(hex) {
+  if (!requireAuth('modifier la couleur de marque', 'forwarder')) return;
+  const ag = getMyForwarderAgency();
+  if (!ag) { toast('Connectez-vous pour personnaliser votre agence.', 'warning'); return; }
+  ag.brandColor = hex;
+  saveAgencyLocalMeta(ag.id, { brandColor: hex });
+  saveState();
+  renderAll();
+}
+
+async function handleAgencyLogoUpload(input) {
+  if (!requireAuth('modifier le logo de votre agence', 'forwarder')) return;
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  if (!file.type.startsWith('image/')) { toast('Veuillez choisir une image (JPG, PNG ou WebP).', 'warning'); return; }
+  const ag = await supaEnsureForwarderAgency();
+  if (!ag) { toast('Agence introuvable.', 'error'); return; }
+  toast('Importation du logo...', 'info');
+  let url = await supaUploadAvatarFile(file);
+  if (!url) {
+    url = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => resolve('');
+      reader.readAsDataURL(file);
+    });
+  }
+  if (!url) { toast("Impossible de charger l'image.", 'error'); return; }
+  ag.logoUrl = url;
+  saveAgencyLocalMeta(ag.id, { logoUrl: url });
+  saveState();
+  await supaUpdateAgencyProfile(ag);
+  toast('Logo mis à jour sur votre profil public !', 'success');
+  renderAll();
+}
+
+async function saveAgencyPublicProfile(e) {
+  e.preventDefault();
+  if (!requireAuth('modifier le profil public de votre agence', 'forwarder')) return;
+  const fd = new FormData(e.target);
+  const btn = e.target.querySelector('button[type="submit"]');
+  if (btn) { btn.disabled = true; btn.textContent = 'Enregistrement...'; }
+  const ag = await supaEnsureForwarderAgency();
+  if (!ag) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer mon profil public'; }
+    toast('Agence introuvable. Reconnectez-vous.', 'error');
+    return;
+  }
+  const splitCsv = (v) => String(v || '').split(',').map(s => s.trim()).filter(Boolean);
+  ag.name = String(fd.get('name') || ag.name).trim();
+  ag.code = initials(ag.name);
+  ag.city = String(fd.get('city') || ag.city).trim();
+  ag.country = String(fd.get('country') || ag.country).trim();
+  ag.whatsapp = String(fd.get('whatsapp') || ag.whatsapp).trim();
+  ag.desc = String(fd.get('desc') || '').trim();
+  ag.brandColor = String(fd.get('brandColor') || getAgencyBrandColor(ag)).trim();
+  ag.citiesServed = splitCsv(fd.get('citiesServed'));
+  ag.countriesServed = splitCsv(fd.get('countriesServed'));
+  ag.routes = splitCsv(fd.get('routes'));
+  if (!ag.citiesServed.length && ag.city) ag.citiesServed = [ag.city, 'Guangzhou'];
+  if (!ag.countriesServed.length && ag.country) ag.countriesServed = [ag.country, 'Chine'];
+  if (!ag.routes.length && ag.city) ag.routes = ['Guangzhou -> ' + ag.city];
+  if (state.session) state.session.agencyName = ag.name;
+
+  saveAgencyLocalMeta(ag.id, {
+    brandColor: ag.brandColor,
+    logoUrl: ag.logoUrl || '',
+    desc: ag.desc,
+    citiesServed: ag.citiesServed,
+    countriesServed: ag.countriesServed,
+    routes: ag.routes
+  });
+  saveState();
+  const r = await supaUpdateAgencyProfile(ag);
+  if (r && r.ok) {
+    toast('Profil public enregistré sur la marketplace !', 'success');
+  } else {
+    toast('Profil mis à jour localement (' + ((r && r.error) || 'erreur réseau') + ')', 'warning');
+  }
+  renderAll();
+}
+
+function renderAgencyProfileEditor(ag) {
+  const brand = getAgencyBrandColor(ag);
+  return `
+    <div class="space-y-3.5 text-xs">
+      <!-- Live Brand Preview -->
+      <div class="rounded-2xl p-4 text-white shadow-md relative overflow-hidden" style="background:linear-gradient(135deg, ${brand} 0%, ${brand}d9 100%);">
+        <div class="text-[9.5px] font-bold uppercase tracking-wider text-white/75 mb-2">Aperçu profil public marketplace</div>
+        <div class="flex items-center gap-3">
+          ${renderAgencyLogoHtml(ag, 'w-12 h-12 rounded-2xl border-2 border-white/40', 'text-sm')}
+          <div class="min-w-0 flex-1">
+            <div class="font-display font-extrabold text-sm truncate">${esc(ag.name || 'Mon Agence')}</div>
+            <div class="text-[11px] text-white/80 truncate">${esc(ag.city || 'Ville')}, ${esc(ag.country || 'Pays')}</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full bg-white/20 text-white text-[10px] font-bold shrink-0">Votre couleur</span>
+        </div>
+      </div>
+
+      <!-- Logo Upload -->
+      <div class="card-ui rounded-2xl p-4 flex items-center gap-3.5">
+        ${renderAgencyLogoHtml(ag, 'w-14 h-14 rounded-2xl', 'text-base')}
+        <div class="flex-1 min-w-0">
+          <div class="font-display font-bold text-sm text-[#0f2532]">Logo de l'agence</div>
+          <p class="text-[11px] text-slate-500 mt-0.5">Visible sur la marketplace et votre profil public.</p>
+          <label class="mt-2 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#F1F1F1] hover:bg-slate-200 text-[#0f2532] font-bold text-[11px] cursor-pointer transition">
+            <i data-lucide="camera" class="w-3.5 h-3.5 text-[#ee813c]"></i> Changer le logo
+            <input type="file" accept="image/*" class="hidden" onchange="handleAgencyLogoUpload(this)" />
+          </label>
+        </div>
+      </div>
+
+      <!-- Brand Color Picker -->
+      <div class="card-ui rounded-2xl p-4 space-y-2.5">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="font-display font-bold text-sm text-[#0f2532]">Couleur de marque</div>
+            <p class="text-[11px] text-slate-500">Vos clients reconnaîtront votre profil au premier coup d'oeil.</p>
+          </div>
+          <span class="font-mono text-[10px] font-bold px-2 py-1 rounded-lg bg-[#F1F1F1] text-[#0f2532]">${esc(brand.toUpperCase())}</span>
+        </div>
+        <div class="grid grid-cols-4 gap-2 pt-1">
+          ${AGENCY_BRAND_COLORS.map(c => {
+            const active = brand.toLowerCase() === c.hex.toLowerCase();
+            return `<button type="button" onclick="setAgencyBrandColor('${c.hex}')" class="flex flex-col items-center gap-1 p-1.5 rounded-xl border transition ${active ? 'border-[#0f2532] bg-[#F1F1F1]' : 'border-transparent hover:bg-slate-50'}">
+              <span class="w-8 h-8 rounded-full flex items-center justify-center shadow-sm" style="background:${c.hex};">
+                ${active ? '<i data-lucide="check" class="w-4 h-4 text-white"></i>' : ''}
+              </span>
+              <span class="text-[9.5px] font-bold text-slate-600 truncate w-full text-center">${esc(c.label)}</span>
+            </button>`;
+          }).join('')}
+        </div>
+        <div class="pt-2 border-t border-slate-100 flex items-center justify-between">
+          <span class="text-[11px] font-semibold text-slate-600">Ou choisir une couleur personnalisée</span>
+          <input type="color" value="${esc(brand)}" onchange="setAgencyBrandColor(this.value)" class="w-10 h-8 rounded-lg border border-slate-200 cursor-pointer bg-white" />
+        </div>
+      </div>
+
+      <!-- Public Info Form -->
+      <form onsubmit="saveAgencyPublicProfile(event)" class="card-ui rounded-2xl p-4 space-y-3">
+        <input type="hidden" name="brandColor" value="${esc(brand)}" />
+        <div class="font-display font-bold text-sm text-[#0f2532]">Informations publiques</div>
+        <div>
+          <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">Nom de l'agence *</label>
+          <input name="name" required value="${esc(ag.name || '')}" class="input-ui w-full px-3.5 py-2.5 rounded-xl font-semibold" />
+        </div>
+        <div class="grid grid-cols-2 gap-2.5">
+          <div>
+            <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">Ville principale *</label>
+            <input name="city" required value="${esc(ag.city || '')}" class="input-ui w-full px-3 py-2.5 rounded-xl" />
+          </div>
+          <div>
+            <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">Pays *</label>
+            <input name="country" required value="${esc(ag.country || '')}" class="input-ui w-full px-3 py-2.5 rounded-xl" />
+          </div>
+        </div>
+        <div>
+          <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">WhatsApp professionnel *</label>
+          <input name="whatsapp" required value="${esc(ag.whatsapp || '')}" class="input-ui w-full px-3.5 py-2.5 rounded-xl font-mono" />
+        </div>
+        <div>
+          <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">Présentation de votre agence</label>
+          <textarea name="desc" rows="2" placeholder="Vos spécialités, rapidité, accompagnement..." class="input-ui w-full px-3.5 py-2.5 rounded-xl">${esc(ag.desc || '')}</textarea>
+        </div>
+        <div>
+          <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">Villes desservies (séparées par des virgules)</label>
+          <input name="citiesServed" value="${esc((ag.citiesServed || []).join(', '))}" placeholder="Kinshasa, Beni, Lubumbashi, Guangzhou" class="input-ui w-full px-3.5 py-2.5 rounded-xl" />
+        </div>
+        <div>
+          <label class="text-[10.5px] font-semibold text-slate-500 block mb-1">Routes principales (séparées par des virgules)</label>
+          <input name="routes" value="${esc((ag.routes || []).join(', '))}" placeholder="Guangzhou -> Kinshasa, Yiwu -> Beni" class="input-ui w-full px-3.5 py-2.5 rounded-xl" />
+        </div>
+        <button type="submit" class="w-full py-3.5 rounded-2xl text-white font-bold text-sm shadow-lg transition active:scale-[0.98]" style="background:${brand};">
+          Enregistrer mon profil public
         </button>
-        ${(state.warehouses || []).map((w, idx) => `
-          <div class="card-ui rounded-2xl p-4 space-y-2.5 text-xs">
-            <div class="flex items-start justify-between gap-2">
-              <div>
-                <div class="font-display font-bold text-sm text-[#0f2532] dark:text-white">${esc(w.name)}</div>
-                <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${esc(w.recipient)} · ${esc(w.phone)}</div>
+      </form>
+    </div>`;
+}
+
+function renderAgencyClientsTab(ag) {
+  const brand = getAgencyBrandColor(ag);
+  const all = getAgencyClientsList();
+  const q = (state.agencyClientQuery || '').trim().toLowerCase();
+  const list = all.filter(c => !q || c.name.toLowerCase().includes(q) || c.whatsapp.toLowerCase().includes(q) || c.city.toLowerCase().includes(q));
+  return `
+    <div class="space-y-3 text-xs">
+      <div class="flex items-center gap-2">
+        <div class="relative flex-1">
+          <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"></i>
+          <input id="agency-client-search" type="text" value="${esc(state.agencyClientQuery || '')}" oninput="updateAgencyClientQuery(this.value)" placeholder="Rechercher un client ou WhatsApp..." class="input-ui w-full pl-9 pr-3 py-2.5 rounded-xl text-xs" />
+        </div>
+        <button type="button" onclick="exportAgencyClientsCsv()" class="px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 shrink-0 shadow-sm">
+          <i data-lucide="download" class="w-3.5 h-3.5"></i> Excel
+        </button>
+      </div>
+      <div class="text-[11px] font-semibold text-slate-500 px-1">${list.length} client(s) actif(s)</div>
+      ${list.length ? list.map(c => {
+        const waDigits = String(c.whatsapp || '').replace(/\D/g, '');
+        return `
+          <div class="card-ui rounded-2xl p-3.5 flex items-center gap-3">
+            <div class="w-11 h-11 rounded-full text-white font-display font-extrabold text-xs flex items-center justify-center shrink-0" style="background:${brand};">${esc(initials(c.name))}</div>
+            <div class="min-w-0 flex-1">
+              <div class="font-display font-bold text-sm text-[#0f2532] truncate">${esc(c.name)}</div>
+              <div class="text-[11px] text-slate-500 font-mono truncate">${esc(c.whatsapp || 'WhatsApp non précisé')}</div>
+              <div class="flex flex-wrap gap-1.5 mt-1.5 text-[10px] font-bold">
+                <span class="px-2 py-0.5 rounded-md bg-[#F1F1F1] text-[#0f2532]">${c.parcels} colis</span>
+                <span class="px-2 py-0.5 rounded-md bg-[#F1F1F1] text-[#0f2532]">${c.reservations} résa.</span>
+                ${c.weight > 0 ? `<span class="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700">${c.weight.toFixed(1)} kg</span>` : ''}
               </div>
-              <span class="px-2 py-0.5 rounded-full text-[9px] font-bold ${w.active === false ? 'bg-slate-200 text-slate-600' : 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'}">${w.active === false ? 'Inactif' : 'Actif'}</span>
             </div>
-            <div class="p-3 rounded-xl surface-muted space-y-1.5 text-[11px]">
-              <div class="text-slate-600 dark:text-slate-300">${esc(w.address)}</div>
-              <div class="font-semibold border-t border-slate-200 dark:border-white/10 pt-1.5">${esc(w.cn)}</div>
+            ${waDigits ? `<a href="https://wa.me/${waDigits}?text=${encodeURIComponent('Bonjour ' + c.name + ', ici ' + (ag.name || 'IFLOG') + '.')}" target="_blank" rel="noopener noreferrer" class="w-10 h-10 rounded-xl bg-[#25D366] text-white flex items-center justify-center shrink-0 shadow-sm"><i data-lucide="message-circle" class="w-4 h-4"></i></a>` : ''}
+          </div>`;
+      }).join('') : `
+        <div class="card-ui rounded-3xl p-8 text-center">
+          <div class="w-12 h-12 rounded-2xl bg-[#ee813c]/12 text-[#ee813c] flex items-center justify-center mx-auto mb-3">
+            <i data-lucide="users" class="w-6 h-6"></i>
+          </div>
+          <div class="font-display font-bold text-sm text-[#0f2532]">Aucun client trouvé</div>
+          <p class="text-[11px] text-slate-500 mt-1">Vos clients apparaîtront automatiquement dès qu'ils réservent ou que vous scannez un colis.</p>
+        </div>`}
+    </div>`;
+}
+
+function renderAgencyStatsTab(ag) {
+  const brand = getAgencyBrandColor(ag);
+  const parcels = state.parcels || [];
+  const res = state.reservations || [];
+  const clients = getAgencyClientsList();
+  const totalWeight = parcels.reduce((s, p) => s + Number(p.weight || 0), 0);
+  const stages = [
+    { label: 'Reçu en Chine', count: parcels.filter(p => p.status === "Reçu à l'entrepôt en Chine").length },
+    { label: 'Chargé expédition', count: parcels.filter(p => p.status === 'Chargé pour expédition').length },
+    { label: 'Prêt retrait', count: parcels.filter(p => p.status === 'Prêt pour retrait').length },
+    { label: 'Livré', count: parcels.filter(p => p.status === 'Livré').length }
+  ];
+  const maxStage = Math.max(1, ...stages.map(s => s.count));
+  const deliveryRate = parcels.length ? Math.round((stages[3].count / parcels.length) * 100) : 0;
+
+  return `
+    <div class="space-y-3.5 text-xs">
+      <div class="grid grid-cols-2 gap-2.5">
+        <div class="card-ui rounded-2xl p-3.5">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Colis totaux</div>
+          <div class="font-display text-2xl font-extrabold mt-0.5" style="color:${brand};">${parcels.length}</div>
+        </div>
+        <div class="card-ui rounded-2xl p-3.5">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Clients uniques</div>
+          <div class="font-display text-2xl font-extrabold text-[#0f2532] mt-0.5">${clients.length}</div>
+        </div>
+        <div class="card-ui rounded-2xl p-3.5">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Poids cumulé</div>
+          <div class="font-display text-xl font-extrabold text-[#0f2532] mt-0.5">${totalWeight.toFixed(1)} kg</div>
+        </div>
+        <div class="card-ui rounded-2xl p-3.5">
+          <div class="text-[10px] font-bold uppercase text-slate-400">Taux livrés</div>
+          <div class="font-display text-xl font-extrabold text-emerald-600 mt-0.5">${deliveryRate}%</div>
+        </div>
+      </div>
+
+      <div class="card-ui rounded-2xl p-4 space-y-3">
+        <div class="font-display font-bold text-sm text-[#0f2532]">Répartition des colis par étape</div>
+        ${stages.map(s => `
+          <div class="space-y-1">
+            <div class="flex items-center justify-between text-[11px]">
+              <span class="font-semibold text-slate-600">${s.label}</span>
+              <span class="font-extrabold text-[#0f2532]">${s.count}</span>
             </div>
-            <div class="flex gap-2">
-              <button onclick="copyText(${JSON.stringify(w.cn + ' ' + w.phone).replace(/"/g,'&quot;')}, 'Adresse chinoise copiée !')" class="flex-1 py-2 rounded-xl bg-[#0f2532] dark:bg-[#ee813c] text-white font-bold">Copier 中文</button>
-              <button onclick="toggleFwdWarehouse(${idx})" class="px-3 py-2 rounded-xl border border-slate-200 dark:border-white/15 font-bold">${w.active === false ? 'Activer' : 'Désactiver'}</button>
+            <div class="h-2.5 w-full rounded-full bg-[#F1F1F1] overflow-hidden">
+              <div class="h-full rounded-full transition-all" style="width:${Math.round((s.count / maxStage) * 100)}%; background:${brand};"></div>
             </div>
           </div>
         `).join('')}
+      </div>
+
+      <div class="card-ui rounded-2xl p-4 space-y-2.5">
+        <div class="font-display font-bold text-sm text-[#0f2532]">Exports Excel & rapports</div>
+        <p class="text-[11px] text-slate-500">Téléchargez vos données au format CSV compatible Microsoft Excel.</p>
+        <div class="grid grid-cols-1 gap-2 pt-1">
+          <button type="button" onclick="exportAgencyStatsCsv()" class="w-full py-3 rounded-xl text-white font-bold flex items-center justify-center gap-2 shadow-sm" style="background:${brand};">
+            <i data-lucide="bar-chart-3" class="w-4 h-4"></i> Télécharger les statistiques (.csv)
+          </button>
+          <button type="button" onclick="exportAgencyClientsCsv()" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2">
+            <i data-lucide="users" class="w-4 h-4"></i> Exporter la liste des clients (Excel)
+          </button>
+          <button type="button" onclick="exportAgencyParcelsCsv()" class="w-full py-3 rounded-xl border border-slate-200 bg-white text-[#0f2532] font-bold flex items-center justify-center gap-2 hover:bg-slate-50">
+            <i data-lucide="package" class="w-4 h-4 text-[#ee813c]"></i> Exporter tous les colis (Excel)
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+function renderForwarderAgency() {
+  const ag = getMyForwarderAgency() || { name: (state.session && state.session.agencyName) || 'Mon Agence', city: 'Kinshasa', country: 'RDC', brandColor: '#0f2532', logoUrl: '', rating: 5.0 };
+  const brand = getAgencyBrandColor(ag);
+  const clientsCount = getAgencyClientsList().length;
+  const sub = state.agencySubTab || 'profile';
+  const tabs = [
+    { id: 'profile', label: 'Profil & Marque', icon: 'palette' },
+    { id: 'warehouses', label: 'Entrepôts', icon: 'warehouse', count: (state.warehouses || []).length },
+    { id: 'rates', label: 'Tarifs', icon: 'badge-dollar-sign' },
+    { id: 'clients', label: 'Clients', icon: 'users', count: clientsCount },
+    { id: 'stats', label: 'Stats', icon: 'bar-chart-3' },
+    { id: 'walogs', label: 'WhatsApp', icon: 'message-circle', count: (state.waLogs || []).length }
+  ];
+
+  let content = '';
+  if (sub === 'profile') {
+    content = renderAgencyProfileEditor(ag);
+  } else if (sub === 'warehouses') {
+    content = `
+      <div class="space-y-3">
+        <button onclick="openAddWarehouseSheet()" class="w-full py-3.5 rounded-2xl text-white font-bold text-xs shadow-md flex items-center justify-center gap-2" style="background:${brand};">
+          <i data-lucide="plus-circle" class="w-4 h-4"></i> Ajouter un entrepôt
+        </button>
+        ${(state.warehouses || []).length ? (state.warehouses || []).map((w, idx) => `
+          <div class="card-ui rounded-2xl p-4 space-y-2.5 text-xs">
+            <div class="flex items-start justify-between gap-2">
+              <div>
+                <div class="font-display font-bold text-sm text-[#0f2532]">${esc(w.name)}</div>
+                <div class="text-[11px] text-slate-500 mt-0.5">${esc(w.recipient)} · ${esc(w.phone)}</div>
+              </div>
+              <span class="px-2 py-0.5 rounded-full text-[9px] font-bold ${w.active === false ? 'bg-slate-200 text-slate-600' : 'bg-emerald-50 text-emerald-700'}">${w.active === false ? 'Inactif' : 'Actif'}</span>
+            </div>
+            <div class="p-3 rounded-xl surface-muted space-y-1.5 text-[11px]">
+              <div class="text-slate-600">${esc(w.address)}</div>
+              <div class="font-semibold border-t border-slate-200 pt-1.5 text-[#0f2532]">${esc(w.cn)}</div>
+            </div>
+            <div class="grid grid-cols-3 gap-2">
+              <button onclick="copyWarehouseAddress('${esc(w.id)}', 'en')" class="py-2 rounded-xl border border-slate-200 bg-white text-[#0f2532] font-bold text-[11px]">Copier EN</button>
+              <button onclick="copyWarehouseAddress('${esc(w.id)}', 'cn')" class="py-2 rounded-xl text-white font-bold text-[11px]" style="background:${brand};">Copier 中文</button>
+              <button onclick="toggleFwdWarehouse(${idx})" class="py-2 rounded-xl border border-slate-200 font-bold text-[11px]">${w.active === false ? 'Activer' : 'Pause'}</button>
+            </div>
+          </div>
+        `).join('') : `<div class="card-ui rounded-3xl p-6 text-center text-xs text-slate-500">Aucun entrepôt enregistré. Ajoutez votre première adresse chinoise ci-dessus.</div>`}
       </div>`;
   } else if (sub === 'rates') {
     content = renderForwarderRates();
+  } else if (sub === 'clients') {
+    content = renderAgencyClientsTab(ag);
+  } else if (sub === 'stats') {
+    content = renderAgencyStatsTab(ag);
   } else {
     content = renderWaLogs();
   }
 
   return `
     <div class="p-4 space-y-4">
-      <div class="px-0.5">
-        <h2 class="font-display text-base font-extrabold text-[#0f2532] dark:text-white">${esc(state.session.agencyName || 'Mon Agence')}</h2>
-        <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Gérez vos entrepôts, tarifs publics et historique WhatsApp</p>
+      <!-- Modern Brand Hero Card -->
+      <div class="relative overflow-hidden rounded-3xl p-4 text-white shadow-lg" style="background:linear-gradient(135deg, ${brand} 0%, ${brand}d4 100%);">
+        <div class="absolute -right-8 -top-8 w-32 h-32 rounded-full bg-white/15 blur-2xl"></div>
+        <div class="relative flex items-center gap-3.5">
+          <div class="relative shrink-0">
+            ${renderAgencyLogoHtml(ag, 'w-14 h-14 rounded-2xl border-2 border-white/40', 'text-lg', 'shadow-md')}
+            <label class="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-white text-[#0f2532] flex items-center justify-center shadow cursor-pointer" title="Changer le logo">
+              <i data-lucide="camera" class="w-3 h-3"></i>
+              <input type="file" accept="image/*" class="hidden" onchange="handleAgencyLogoUpload(this)" />
+            </label>
+          </div>
+          <div class="min-w-0 flex-1">
+            <h2 class="font-display text-base font-extrabold leading-tight truncate">${esc(ag.name || 'Mon Agence')}</h2>
+            <div class="text-[11px] text-white/80 mt-0.5 truncate">${esc(ag.city || '')}${ag.city && ag.country ? ', ' : ''}${esc(ag.country || '')}</div>
+          </div>
+          <button type="button" onclick="state.agencySubTab='profile'; saveState(); renderAll();" class="px-2.5 py-1.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-bold shrink-0">
+            Éditer
+          </button>
+        </div>
+        <div class="relative grid grid-cols-4 gap-2 mt-4 pt-3 border-t border-white/20 text-center">
+          <div><div class="font-display font-extrabold text-sm">${(state.parcels || []).length}</div><div class="text-[9.5px] text-white/75">Colis</div></div>
+          <div><div class="font-display font-extrabold text-sm">${clientsCount}</div><div class="text-[9.5px] text-white/75">Clients</div></div>
+          <div><div class="font-display font-extrabold text-sm">${(state.warehouses || []).length}</div><div class="text-[9.5px] text-white/75">Entrepôts</div></div>
+          <div><div class="font-display font-extrabold text-sm">★ ${ag.rating || 5}</div><div class="text-[9.5px] text-white/75">Note</div></div>
+        </div>
       </div>
 
+      <!-- Easy Horizontal Navigation Pills -->
       <div class="flex gap-1.5 overflow-x-auto scrollbar-none pb-0.5">
         ${tabs.map(t => {
           const active = sub === t.id;
-          return `<button onclick="state.agencySubTab='${t.id}'; saveState(); renderAll();" class="px-3.5 py-2 rounded-full text-[11px] font-bold whitespace-nowrap border transition flex items-center gap-1.5 ${active ? 'bg-[#ee813c] border-[#ee813c] text-white' : 'card-ui text-slate-600 dark:text-slate-300'}">
+          return `<button onclick="state.agencySubTab='${t.id}'; saveState(); renderAll();" class="px-3.5 py-2 rounded-full text-[11px] font-bold whitespace-nowrap border transition flex items-center gap-1.5 ${active ? 'text-white shadow-sm' : 'card-ui text-[#0f2532]'}" style="${active ? 'background:' + brand + '; border-color:' + brand + ';' : ''}">
+            <i data-lucide="${t.icon}" class="w-3.5 h-3.5"></i>
             <span>${t.label}</span>
-            ${t.count !== undefined ? `<span class="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${active ? 'bg-white/25 text-white' : 'bg-[#F1F1F1] dark:bg-white/10 text-slate-500 dark:text-slate-300'}">${t.count}</span>` : ''}
+            ${t.count !== undefined ? `<span class="px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${active ? 'bg-white/25 text-white' : 'bg-[#F1F1F1] text-slate-600'}">${t.count}</span>` : ''}
           </button>`;
         }).join('')}
       </div>
@@ -3809,6 +4420,7 @@ function renderForwarderAgency() {
 }
 
 function toggleFwdWarehouse(idx) {
+  if (!requireAuth('modifier un entrepôt', 'forwarder')) return;
   const w = state.warehouses[idx];
   if (!w) return;
   w.active = w.active === false ? true : false;
@@ -3821,6 +4433,7 @@ function toggleFwdWarehouse(idx) {
 }
 
 function openAddWarehouseSheet() {
+  if (!requireAuth('ajouter un entrepôt', 'forwarder')) return;
   openSheet('Ajouter un entrepôt', `
     <form onsubmit="submitFwdWarehouse(event)" class="space-y-3 text-xs">
       <div>
@@ -3961,6 +4574,7 @@ function renderForwarderRates() {
 
 async function saveForwarderRates(e) {
   e.preventDefault();
+  if (!requireAuth('modifier les tarifs de votre agence', 'forwarder')) return;
   const fd = new FormData(e.target);
   const ag = await supaEnsureForwarderAgency();
   if (!ag) { toast('Agence introuvable. Reconnectez-vous.', 'error'); return; }
