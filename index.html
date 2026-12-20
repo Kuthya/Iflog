@@ -2982,84 +2982,39 @@ function submitClientReview(e, tracking) {
   renderAll();
 }
 
-function copyWarehouseAddress(whId, lang) {
-  const w = (state.warehouses || []).find(x => String(x.id) === String(whId));
-  if (!w) { toast('Adresse introuvable.', 'error'); return; }
-  if (lang === 'cn') {
-    const txt = [w.cn || '', w.phone || ''].filter(Boolean).join(' ').trim();
-    if (!txt) { toast('Adresse chinoise non renseignée.', 'error'); return; }
-    copyText(txt, 'Adresse chinoise copiée !');
-  } else {
-    const txt = [w.address || '', w.phone ? ('Tel: ' + w.phone) : ''].filter(Boolean).join('\n').trim();
-    if (!txt) { toast('Adresse anglaise non renseignée.', 'error'); return; }
-    copyText(txt, 'Adresse EN copiée !');
-  }
-}
-
 function renderWarehouses() {
   const fromAgency = !!state.warehouseBackAgencyId;
-  const targetAgencyId = state.warehouseBackAgencyId || state.selectedAgencyId || '';
-  const ag = (state.agencies || []).find(a => a.id === targetAgencyId);
-  const allWh = state.warehouses || [];
-  const filteredWh = targetAgencyId ? allWh.filter(w => w.agencyId === targetAgencyId) : allWh;
-  const waDigits = ag ? String(ag.whatsapp || '').replace(/\D/g, '') : '';
-  const waUrl = waDigits ? ('https://wa.me/' + waDigits + '?text=' + encodeURIComponent('Bonjour ' + (ag ? ag.name : 'IFLOG') + ", pouvez-vous m'envoyer l'adresse complète de votre entrepôt en Chine (EN et Chinois) ?")) : '';
-
   return `
     <div class="px-5 pt-2 pb-6 space-y-4">
       <button onclick="backFromWarehouses()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-white border border-slate-200/80 shadow-sm text-[#0f2532] font-bold text-xs hover:bg-slate-50 active:scale-95 transition">
         <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> ${fromAgency ? 'Retour au profil' : 'Retour'}
       </button>
       <div class="px-0.5">
-        <h2 class="font-display text-base font-extrabold text-[#0f2532]">${ag ? 'Entrepôts · ' + esc(ag.name) : "Adresses d'entrepôts"}</h2>
-        <p class="text-xs text-slate-500 mt-0.5">Copiez l'adresse anglaise ou chinoise pour votre fournisseur (1688, Alibaba, Taobao).</p>
+        <h2 class="font-display text-base font-extrabold text-[#0f2532]">${(() => {
+          const ag = (state.agencies || []).find(a => a.id === (state.warehouseBackAgencyId || state.selectedAgencyId));
+          return ag ? 'Entrepôts · ' + esc(ag.name) : "Adresses d'entrepôts";
+        })()}</h2>
+        <p class="text-xs text-slate-500 mt-0.5">Copiez l'adresse chinoise pour votre fournisseur (1688, Alibaba, Taobao).</p>
       </div>
-      ${filteredWh.length ? filteredWh.map(w => `
+      ${state.warehouses.map(w => `
         <div class="card-ui rounded-3xl p-4 space-y-3 text-xs">
           <div class="flex items-start justify-between gap-2">
             <div>
-              <div class="font-display font-bold text-sm text-[#0f2532]">${esc(w.name || 'Entrepôt Chine')}</div>
-              <div class="text-[11px] text-slate-500 mt-0.5">${esc(w.recipient || '')}${w.phone ? ' · ' + esc(w.phone) : ''}</div>
+              <div class="font-display font-bold text-sm text-[#0f2532] dark:text-white">${esc(w.name)}</div>
+              <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">${esc(w.recipient)} · ${esc(w.phone)}</div>
             </div>
-            <span class="px-2 py-0.5 rounded-full bg-[#ee813c]/15 text-[#ee813c] text-[10px] font-bold shrink-0">${esc(w.tag || 'Aérien & Maritime')}</span>
+            <span class="px-2 py-0.5 rounded-full bg-[#ee813c]/15 text-[#ee813c] text-[10px] font-bold">${esc(w.tag)}</span>
           </div>
-          <div class="p-3.5 rounded-2xl surface-muted space-y-2.5">
-            <div>
-              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-0.5">Adresse en anglais (EN)</div>
-              <div class="text-slate-700 leading-relaxed select-all">${esc(w.address || 'Non renseignée')}</div>
-            </div>
-            <div class="pt-2.5 border-t border-slate-200">
-              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-0.5">Adresse en chinois (中文)</div>
-              <div class="font-semibold text-[#0f2532] leading-relaxed select-all">${esc(w.cn || 'Non renseignée')}</div>
-            </div>
+          <div class="p-3.5 rounded-2xl surface-muted space-y-2">
+            <div class="text-slate-600 dark:text-slate-300 leading-relaxed">${esc(w.address)}</div>
+            <div class="pt-2 border-t border-slate-200 dark:border-white/10 font-semibold leading-relaxed">${esc(w.cn)}</div>
           </div>
           <div class="grid grid-cols-2 gap-2">
-            <button type="button" onclick="copyWarehouseAddress('${esc(w.id)}', 'en')" class="py-2.5 px-2 rounded-xl border border-slate-200 bg-white text-[#0f2532] font-bold hover:bg-slate-50 active:scale-[0.98] transition inline-flex items-center justify-center gap-1.5">
-              <i data-lucide="copy" class="w-3.5 h-3.5 text-[#ee813c]"></i> Copier EN
-            </button>
-            <button type="button" onclick="copyWarehouseAddress('${esc(w.id)}', 'cn')" class="py-2.5 px-2 rounded-xl bg-[#0f2532] text-white font-bold hover:opacity-95 active:scale-[0.98] transition inline-flex items-center justify-center gap-1.5">
-              <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copier 中文
-            </button>
+            <button onclick="copyText(${JSON.stringify(w.address).replace(/"/g,'&quot;')}, 'Adresse EN copiée !')" class="py-2.5 rounded-xl border border-slate-200 dark:border-white/15 font-bold hover:bg-slate-50 dark:hover:bg-white/5 transition">Copier EN</button>
+            <button onclick="copyText(${JSON.stringify(w.cn + ' ' + w.phone).replace(/"/g,'&quot;')}, 'Adresse chinoise copiée !')" class="py-2.5 rounded-xl bg-[#0f2532] dark:bg-[#ee813c] text-white font-bold transition">Copier 中文</button>
           </div>
         </div>
-      `).join('') : `
-        <div class="card-ui rounded-3xl p-6 text-center space-y-3">
-          <div class="w-12 h-12 rounded-2xl bg-[#ee813c]/12 text-[#ee813c] flex items-center justify-center mx-auto">
-            <i data-lucide="warehouse" class="w-6 h-6"></i>
-          </div>
-          <div class="space-y-1">
-            <div class="font-display font-bold text-sm text-[#0f2532]">Aucune adresse d'entrepôt enregistrée</div>
-            <p class="text-xs text-slate-500 leading-relaxed">
-              ${ag ? '<strong>' + esc(ag.name) + '</strong>' : 'Ce transitaire'} n'a pas encore ajouté d'entrepôt dans son espace <strong>Agence</strong>.
-            </p>
-          </div>
-          ${waUrl ? `
-            <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="w-full py-2.5 px-4 rounded-xl bg-[#25D366]/12 border border-[#25D366]/35 text-[#128c45] font-bold text-xs inline-flex items-center justify-center gap-1.5 hover:bg-[#25D366]/20 transition">
-              <i data-lucide="message-circle" class="w-4 h-4"></i> Demander l'adresse sur WhatsApp
-            </a>
-          ` : ''}
-        </div>
-      `}
+      `).join('')}
     </div>`;
 }
 

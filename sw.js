@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iflog-pwa-v26';
+const CACHE_NAME = 'iflog-pwa-v25';
 const APP_SHELL = [
   './',
   './index.html',
