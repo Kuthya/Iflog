@@ -669,30 +669,48 @@ let state = loadState();
 let mediaStream = null;
 let barcodeTimer = null;
 
+function clearPrivateState() {
+  if (!state) return;
+  state.parcels = [];
+  state.reservations = [];
+  state.notifications = [];
+  state.favoriteAgencies = [];
+  state.scanQueue = [];
+  state.waLogs = [];
+  state.highlightId = null;
+  state.clientProfile = { city: '', country: '', email: '', bio: '', avatarId: null, avatarPhoto: null };
+  state.parcelFilter = { query: '', status: 'all' };
+}
+
 function loadState() {
   try {
     const raw = localStorage.getItem('iflog_live_v1');
     if (raw) {
       const parsed = JSON.parse(raw);
+      const isPrivateAllowed = !!(parsed.session && !parsed.session.isGuest && parsed.session.userId);
       return {
         ...defaultData,
         ...parsed,
         agencies: (parsed.agencies || defaultData.agencies).map((a, idx) => {
-          const def = defaultData.agencies.find(d => d.id === a.id) || defaultData.agencies[idx] || defaultData.agencies[0];
+          const def = defaultData.agencies.find(d => d.id === a.id) || defaultData.agencies[idx] || {};
           return { ...def, ...a, rateCards: a.rateCards || def.rateCards, reviewsList: a.reviewsList || def.reviewsList };
         }),
         mpFilters: parsed.mpFilters || defaultData.mpFilters,
-        favoriteAgencies: parsed.favoriteAgencies || defaultData.favoriteAgencies,
-        clientProfile: parsed.clientProfile || defaultData.clientProfile,
-        notifications: Array.isArray(parsed.notifications) && parsed.notifications.length ? parsed.notifications : defaultData.notifications,
-        parcels: (parsed.parcels || defaultData.parcels).map(p => {
+        favoriteAgencies: isPrivateAllowed ? (parsed.favoriteAgencies || []) : [],
+        clientProfile: isPrivateAllowed ? (parsed.clientProfile || defaultData.clientProfile) : { city: '', country: '', email: '', bio: '', avatarId: null, avatarPhoto: null },
+        notifications: isPrivateAllowed && Array.isArray(parsed.notifications) ? parsed.notifications : [],
+        reservations: isPrivateAllowed && Array.isArray(parsed.reservations) ? parsed.reservations : [],
+        parcels: isPrivateAllowed ? (parsed.parcels || []).map(p => {
           const remap = { 'Arrivé au pays': 'Prêt pour retrait', 'En cours de dédouanement': 'Prêt pour retrait', 'Expédié': 'Chargé pour expédition' };
           return {
             ...p,
             status: remap[p.status] || p.status,
             history: (p.history || []).filter(h => h.step !== 'Arrivé au pays' && h.step !== 'En cours de dédouanement')
           };
-        }),
+        }) : [],
+        scanQueue: isPrivateAllowed ? (parsed.scanQueue || []) : [],
+        waLogs: isPrivateAllowed ? (parsed.waLogs || []) : [],
+        parcelFilter: isPrivateAllowed ? (parsed.parcelFilter || defaultData.parcelFilter) : { query: '', status: 'all' },
         scanOp: parsed.scanOp === 'reception_pays' ? 'pret_retrait' : (parsed.scanOp || defaultData.scanOp),
         theme: 'light',
         highlightId: null,
@@ -703,7 +721,22 @@ function loadState() {
   return JSON.parse(JSON.stringify(defaultData));
 }
 function saveState() {
-  try { localStorage.setItem('iflog_live_v1', JSON.stringify(state)); } catch (e) {}
+  try {
+    const isPrivateAllowed = !!(state.session && !state.session.isGuest && state.session.userId);
+    const toSave = isPrivateAllowed ? state : {
+      ...state,
+      parcels: [],
+      reservations: [],
+      notifications: [],
+      favoriteAgencies: [],
+      scanQueue: [],
+      waLogs: [],
+      highlightId: null,
+      clientProfile: { city: '', country: '', email: '', bio: '', avatarId: null, avatarPhoto: null },
+      parcelFilter: { query: '', status: 'all' }
+    };
+    localStorage.setItem('iflog_live_v1', JSON.stringify(toSave));
+  } catch (e) {}
 }
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
@@ -1277,6 +1310,7 @@ function getOnboardingSlides(role) {
 
 function enterGuestMode(role) {
   const r = role === 'forwarder' ? 'forwarder' : 'client';
+  clearPrivateState();
   state.session = {
     isGuest: true,
     role: r,
@@ -1296,9 +1330,11 @@ function enterGuestMode(role) {
 function openAuthFromGuest(mode = 'login', roleOverride = null) {
   closeSheet();
   const r = roleOverride || (state.session && state.session.role) || 'client';
+  clearPrivateState();
   state.session = null;
   state.authStep = r === 'forwarder' ? 'forwarder_form' : 'client_form';
   state.authMode = mode === 'register' ? 'register' : 'login';
+  saveState();
   renderAll();
 }
 
@@ -1744,6 +1780,7 @@ async function loadLiveSupabaseData() {
     }
 
     if (isGuest) {
+      clearPrivateState();
       saveState();
       renderAll();
       return;
@@ -1912,6 +1949,7 @@ async function bootLiveSession() {
   try {
     const { data: { session } } = await supabaseClient.auth.getSession();
     if (!session || !session.user) {
+      clearPrivateState();
       if (state.session && state.session.isGuest) {
         await loadLiveSupabaseData();
         renderAll();
@@ -2154,6 +2192,7 @@ function logout() {
   if (supabaseReady && supabaseClient) { if (supaRealtimeChannel) { supabaseClient.removeChannel(supaRealtimeChannel); supaRealtimeChannel = null; } supabaseClient.auth.signOut().catch(() => {}); }
   stopCamera();
   closeSheet();
+  clearPrivateState();
   state.session = null;
   state.authStep = 'choose';
   saveState();
@@ -2213,6 +2252,14 @@ function toggleOffline() {
 
 function setTab(tab) {
   if (state.session && state.session.isGuest) {
+    if (state.session.role === 'client' && tab === 'book') {
+      requireAuth('réserver un colis', 'client');
+      return;
+    }
+    if (state.session.role === 'client' && tab === 'my_parcels') {
+      requireAuth('consulter et gérer vos colis', 'client');
+      return;
+    }
     if (state.session.role === 'client' && tab === 'my_iflog') {
       requireAuth('accéder à votre profil et suivre vos colis', 'client');
       return;
@@ -2328,6 +2375,7 @@ function renderAll() {
     if (state.tab === 'home') s.innerHTML = renderClientHome();
     else if (state.tab === 'marketplace') s.innerHTML = renderClientMarketplace();
     else if (state.tab === 'book') s.innerHTML = renderClientBook();
+    else if (state.tab === 'my_parcels') s.innerHTML = renderClientParcels();
     else if (state.tab === 'my_iflog') s.innerHTML = renderMyIflog();
     else s.innerHTML = renderWarehouses();
   } else {
@@ -2381,7 +2429,9 @@ function renderClientHome() {
         <div>
           <div class="flex items-center justify-between mb-2.5 px-0.5">
             <h3 class="font-display text-[15px] font-extrabold text-[#0f2532]">Expédition en cours</h3>
-            <span class="text-[11px] font-bold text-[#ee813c]">${state.parcels.length} actif${state.parcels.length > 1 ? 's' : ''}</span>
+            <button type="button" onclick="state.parcelFilter={query:'',status:'all'}; setTab('my_parcels')" class="text-[11px] font-bold text-[#ee813c] flex items-center gap-0.5">
+              Colis (${state.parcels.length}) <i data-lucide="chevron-right" class="w-3.5 h-3.5"></i>
+            </button>
           </div>
           <div onclick="openParcelSheet('${esc(activeParcel.tracking)}')" class="card-ui rounded-3xl p-4 cursor-pointer active:scale-[0.985] transition ${state.highlightId === activeParcel.tracking ? 'notif-highlight' : ''}">
             <div class="flex items-start justify-between gap-2">
@@ -2408,14 +2458,17 @@ function renderClientHome() {
         </div>` : ''}
 
       <div class="grid grid-cols-3 gap-2.5">
-        <div class="card-ui rounded-2xl py-3 px-2 text-center">
+        <button type="button" onclick="setTab('my_parcels')" class="card-ui rounded-2xl py-3 px-2 text-center active:scale-[0.97] transition border border-[#0f2532]/10 hover:border-[#ee813c]/50">
           <div class="font-display text-xl font-extrabold text-[#0f2532]">${state.parcels.length}</div>
-          <div class="text-[10px] font-semibold text-slate-500 mt-0.5">Actifs</div>
-        </div>
-        <div class="card-ui rounded-2xl py-3 px-2 text-center">
+          <div class="text-[10px] font-bold text-[#0f2532] mt-0.5 flex items-center justify-center gap-0.5">
+            <span>Colis</span>
+            <i data-lucide="chevron-right" class="w-3 h-3 text-[#ee813c]"></i>
+          </div>
+        </button>
+        <button type="button" onclick="state.parcelFilter={query:'',status:'Prêt pour retrait'}; setTab('my_parcels')" class="card-ui rounded-2xl py-3 px-2 text-center active:scale-[0.97] transition">
           <div class="font-display text-xl font-extrabold text-emerald-600">${ready}</div>
           <div class="text-[10px] font-semibold text-slate-500 mt-0.5">Prêts retrait</div>
-        </div>
+        </button>
         <div class="card-ui rounded-2xl py-3 px-2 text-center">
           <div class="font-display text-xl font-extrabold text-[#ee813c]">${state.reservations.length}</div>
           <div class="text-[10px] font-semibold text-slate-500 mt-0.5">Réservations</div>
@@ -2469,6 +2522,140 @@ function renderClientHome() {
     </div>`;
 }
 
+function getAgencyForParcel(p) {
+  if (!p) return null;
+  return (state.agencies || []).find(a => (p.agencyId && a.id === p.agencyId) || (p.agencyName && a.name === p.agencyName)) || null;
+}
+
+function buildClientToForwarderWaUrl(p) {
+  const ag = getAgencyForParcel(p);
+  const rawPhone = (ag && (ag.whatsapp || ag.phone)) || '';
+  const digits = String(rawPhone).replace(/\D/g, '');
+  if (!digits) return null;
+  const agName = (ag && ag.name) || p.agencyName || 'votre agence';
+  const clientName = (state.session && state.session.name) || 'Client';
+  const msg = `Bonjour ${agName}, je suis ${clientName}. Je souhaite avoir des informations sur mon colis ${p.tracking} (statut actuel : ${p.status}). Merci !`;
+  return `https://wa.me/${digits}?text=${encodeURIComponent(msg)}`;
+}
+
+function setClientParcelStatusFilter(status) {
+  if (!state.parcelFilter) state.parcelFilter = { query: '', status: 'all' };
+  state.parcelFilter.status = status;
+  renderAll();
+}
+
+function setClientParcelQuery(val) {
+  if (!state.parcelFilter) state.parcelFilter = { query: '', status: 'all' };
+  state.parcelFilter.query = val;
+  renderAll();
+  const el = document.getElementById('client-parcel-search');
+  if (el) { el.focus(); el.setSelectionRange(val.length, val.length); }
+}
+
+function renderClientParcels() {
+  const pf = state.parcelFilter || { query: '', status: 'all' };
+  const all = state.parcels || [];
+  const q = String(pf.query || '').trim().toLowerCase();
+  const filtered = all.filter(p => {
+    const matchStatus = pf.status === 'all' || p.status === pf.status;
+    const matchQ = !q
+      || String(p.tracking || '').toLowerCase().includes(q)
+      || String(p.description || '').toLowerCase().includes(q)
+      || String(p.agencyName || '').toLowerCase().includes(q)
+      || String(p.destination || '').toLowerCase().includes(q);
+    return matchStatus && matchQ;
+  });
+
+  const filters = [
+    { key: 'all', label: 'Tous', count: all.length },
+    { key: 'Réceptionné en Chine', label: 'En Chine', count: all.filter(p => p.status === 'Réceptionné en Chine').length },
+    { key: 'Chargé pour expédition', label: 'Chargés', count: all.filter(p => p.status === 'Chargé pour expédition').length },
+    { key: 'Prêt pour retrait', label: 'Prêt retrait', count: all.filter(p => p.status === 'Prêt pour retrait').length },
+    { key: 'Livré', label: 'Livrés', count: all.filter(p => p.status === 'Livré').length }
+  ];
+
+  return `
+    <div class="px-5 pt-2 pb-6 space-y-4">
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="setTab('home')" class="w-9 h-9 rounded-full bg-white border border-slate-200/80 text-[#0f2532] flex items-center justify-center shadow-sm active:scale-95 transition shrink-0" aria-label="Retour">
+          <i data-lucide="arrow-left" class="w-4 h-4"></i>
+        </button>
+        <div class="min-w-0 flex-1">
+          <h2 class="font-display text-lg font-extrabold text-[#0f2532] leading-tight">Mes colis (${all.length})</h2>
+          <p class="text-[11px] text-slate-500 mt-0.5 truncate">Consultez les détails et contactez votre transitaire</p>
+        </div>
+      </div>
+
+      <div class="relative">
+        <i data-lucide="search" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+        <input id="client-parcel-search" value="${esc(pf.query || '')}" oninput="setClientParcelQuery(this.value)" placeholder="Rechercher par numéro, produit, transitaire..." class="w-full pl-10 pr-4 py-3 rounded-2xl bg-white text-[#0f2532] text-xs font-medium border border-slate-200/80 shadow-sm focus:outline-none focus:border-[#ee813c] focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+      </div>
+
+      <div class="flex gap-2 overflow-x-auto pb-1 no-scrollbar">
+        ${filters.map(f => {
+          const active = (pf.status || 'all') === f.key;
+          return `
+            <button type="button" onclick="setClientParcelStatusFilter('${esc(f.key)}')" class="shrink-0 px-3 py-1.5 rounded-full text-[11px] font-bold transition ${active ? 'bg-[#0f2532] text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200/80'}">
+              ${esc(f.label)} <span class="${active ? 'text-[#ee813c]' : 'text-slate-400'}">${f.count}</span>
+            </button>`;
+        }).join('')}
+      </div>
+
+      ${filtered.length ? `
+        <div class="space-y-3">
+          ${filtered.map(p => {
+            const ag = getAgencyForParcel(p);
+            const brandColor = (ag && ag.brandColor) || '#0f2532';
+            const agName = (ag && ag.name) || p.agencyName || 'Agence Transitaire';
+            const waUrl = buildClientToForwarderWaUrl(p);
+            const hasInc = Array.isArray(p.incidents) && p.incidents.some(i => !i.resolved);
+            return `
+              <div class="card-ui rounded-3xl p-4 space-y-3 ${state.highlightId === p.tracking ? 'notif-highlight' : ''}">
+                <div onclick="openParcelSheet('${esc(p.tracking)}')" class="cursor-pointer space-y-2.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <div class="w-10 h-10 rounded-2xl text-white font-display font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden shadow-sm" style="background:${esc(brandColor)}">
+                        ${(ag && ag.logoUrl) ? `<img src="${esc(ag.logoUrl)}" alt="${esc(agName)}" class="w-full h-full object-cover" />` : esc(initials(agName))}
+                      </div>
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="font-mono text-xs font-extrabold text-[#0f2532] truncate">${esc(p.tracking)}</span>
+                          ${hasInc ? `<span class="px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-700 text-[9px] font-bold">Alerte</span>` : ''}
+                        </div>
+                        <div class="text-[11px] font-semibold text-slate-600 truncate mt-0.5">${esc(agName)}</div>
+                      </div>
+                    </div>
+                    ${statusPill(p.status)}
+                  </div>
+                  ${progressBar(p.status)}
+                  <div class="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                    <span class="truncate">${esc(p.description || 'Colis')} · ${esc(p.mode || 'Non précisé')}</span>
+                    <span class="font-semibold text-[#0f2532] shrink-0 ml-2">${esc(p.destination || '')}</span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-2 pt-2.5 border-t border-slate-100">
+                  <button type="button" onclick="openParcelSheet('${esc(p.tracking)}')" class="flex-1 py-2.5 rounded-xl bg-[#F1F1F1] hover:bg-slate-200/80 text-[#0f2532] font-bold text-[11px] flex items-center justify-center gap-1.5 transition">
+                    <i data-lucide="eye" class="w-3.5 h-3.5"></i> Voir détails
+                  </button>
+                  ${waUrl ? `
+                    <a href="${waUrl}" target="_blank" rel="noopener noreferrer" onclick="event.stopPropagation()" class="flex-1 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1fb959] text-white font-bold text-[11px] flex items-center justify-center gap-1.5 shadow-sm shadow-[#25D366]/25 transition">
+                      <i data-lucide="message-circle" class="w-3.5 h-3.5"></i> WhatsApp
+                    </a>` : ''}
+                </div>
+              </div>`;
+          }).join('')}
+        </div>` : `
+        <div class="card-ui rounded-3xl p-8 text-center space-y-3">
+          <div class="w-12 h-12 rounded-2xl bg-[#F1F1F1] text-slate-400 flex items-center justify-center mx-auto">
+            <i data-lucide="package-open" class="w-6 h-6"></i>
+          </div>
+          <div class="font-display font-bold text-sm text-[#0f2532]">${all.length ? 'Aucun colis ne correspond' : 'Aucun colis pour le moment'}</div>
+          <p class="text-[11px] text-slate-500 leading-relaxed">${all.length ? 'Essayez un autre filtre ou numéro de suivi.' : 'Dès que votre transitaire scannera votre colis ou que vous ferez une réservation, il apparaîtra ici.'}</p>
+          ${all.length ? `<button type="button" onclick="state.parcelFilter={query:'',status:'all'}; renderAll()" class="px-4 py-2 rounded-full bg-[#0f2532] text-white text-[11px] font-bold">Réinitialiser</button>` : `<button type="button" onclick="setTab('marketplace')" class="px-4 py-2.5 rounded-full bg-[#ee813c] text-white text-[11px] font-bold">Trouver un transitaire</button>`}
+        </div>`}
+    </div>`;
+}
+
 function clientTrack(e) {
   e.preventDefault();
   const q = document.getElementById('track-q').value.trim();
@@ -2512,6 +2699,34 @@ function openParcelSheet(tracking) {
           <div class="font-bold text-rose-700 dark:text-rose-300 flex items-center gap-1.5"><i data-lucide="alert-triangle" class="w-4 h-4"></i> Incident (séparé du statut)</div>
           ${p.incidents.map(i => `<div class="text-rose-700 dark:text-rose-200 mt-1.5 leading-snug"><strong>${esc(i.reason)} :</strong> ${esc(i.desc)}</div>`).join('')}
         </div>` : ''}
+
+      ${state.session.role === 'client' ? (() => {
+        const ag = getAgencyForParcel(p);
+        const agName = (ag && ag.name) || p.agencyName || 'Votre transitaire';
+        const brandColor = (ag && ag.brandColor) || '#0f2532';
+        const waPhone = (ag && (ag.whatsapp || ag.phone)) || '';
+        const waUrl = buildClientToForwarderWaUrl(p);
+        return `
+          <div class="p-4 rounded-2xl border border-slate-200/80 bg-white space-y-3 shadow-sm">
+            <div class="flex items-center gap-3">
+              <div class="w-11 h-11 rounded-2xl text-white font-display font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden shadow-sm" style="background:${esc(brandColor)}">
+                ${(ag && ag.logoUrl) ? `<img src="${esc(ag.logoUrl)}" alt="${esc(agName)}" class="w-full h-full object-cover" />` : esc(initials(agName))}
+              </div>
+              <div class="min-w-0 flex-1">
+                <div class="text-[9.5px] font-bold uppercase tracking-wider text-slate-400">Votre transitaire</div>
+                <div class="font-display font-extrabold text-sm text-[#0f2532] truncate">${esc(agName)}</div>
+                <div class="text-[11px] text-slate-500 font-mono truncate">${waPhone ? esc(waPhone) : 'Numéro WhatsApp non renseigné'}</div>
+              </div>
+            </div>
+            ${waUrl ? `
+              <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="w-full py-3.5 rounded-2xl bg-[#25D366] hover:bg-[#1fb959] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#25D366]/25 active:scale-[0.98] transition">
+                <i data-lucide="message-circle" class="w-4 h-4"></i> Contacter sur WhatsApp
+              </a>` : `
+              <div class="px-3 py-2.5 rounded-xl bg-slate-50 text-slate-500 text-[11px] text-center">
+                Ce transitaire n'a pas encore renseigné son numéro WhatsApp.
+              </div>`}
+          </div>`;
+      })() : ''}
 
       ${state.session.role === 'client' && p.status === 'Prêt pour retrait' ? `
         <button onclick="confirmDelivery('${esc(p.tracking)}')" class="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2">
@@ -2766,6 +2981,7 @@ function updateMpQuery(val) {
 }
 
 function bookWithAgency(agencyId) {
+  if (!requireAuth('réserver un colis auprès de ce transitaire', 'client')) return;
   state.selectedAgencyId = agencyId;
   closeSheet();
   setTab('book');
@@ -2987,7 +3203,8 @@ function renderClientBook() {
             <div>
               <label class="font-semibold block mb-1.5">Transport</label>
               <select name="mode" class="input-ui w-full px-3 py-3 rounded-xl">
-                <option>Aérien</option>
+                <option>Aérien normal</option>
+                <option>Aérien express</option>
                 <option>Maritime</option>
               </select>
             </div>
@@ -3880,29 +4097,174 @@ function toggleUnknownMode(btn, value) {
   });
 }
 
+let tesseractLoadPromise = null;
+function loadTesseractLib() {
+  if (window.Tesseract && window.Tesseract.recognize) return Promise.resolve(window.Tesseract);
+  if (tesseractLoadPromise) return tesseractLoadPromise;
+  tesseractLoadPromise = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
+    s.onload = () => resolve(window.Tesseract);
+    s.onerror = () => { tesseractLoadPromise = null; reject(new Error('Impossible de charger le lecteur OCR.')); };
+    document.head.appendChild(s);
+  });
+  return tesseractLoadPromise;
+}
+
+function parseShippingMarkText(rawText) {
+  const clean = String(rawText || '').replace(/\r/g, '\n').replace(/[\t]+/g, ' ');
+  const lines = clean.split('\n').map(l => l.trim()).filter(l => l.length >= 2);
+  let phone = '';
+  let city = '';
+  let name = '';
+
+  // 1. Extract WhatsApp / Phone number
+  const phoneMatch = clean.match(/(?:\+|00)?\s*\d[\d\s\-().]{7,18}\d/);
+  if (phoneMatch) {
+    const digits = phoneMatch[0].replace(/[^0-9+]/g, '');
+    if (digits.replace(/[^0-9]/g, '').length >= 8) {
+      phone = digits.startsWith('00') ? '+' + digits.slice(2) : digits;
+    }
+  }
+
+  // 2. Known destination cities
+  const knownCities = [
+    'Kinshasa', 'Lubumbashi', 'Butembo', 'Beni', 'Goma', 'Bukavu', 'Kisangani',
+    'Matadi', 'Mbuji-Mayi', 'Kananga', 'Kolwezi', 'Likasi', 'Brazzaville', 'Pointe-Noire',
+    'Abidjan', 'Douala', 'Yaoundé', 'Yaounde', 'Dakar', 'Kigali', 'Kampala', 'Nairobi',
+    'Bujumbura', 'Luanda', 'Libreville', 'Cotonou', 'Lomé', 'Lome', 'Bamako', 'Dubaï', 'Dubai'
+  ];
+  const lowFull = clean.toLowerCase();
+  for (const c of knownCities) {
+    if (lowFull.includes(c.toLowerCase())) { city = c; break; }
+  }
+  if (!city) {
+    for (const l of lines) {
+      const m = l.match(/^(?:ville|city|dest(?:ination)?|to|adresse)\s*[:\-]\s*(.+)$/i);
+      if (m && m[1].trim().length >= 2) { city = m[1].trim().slice(0, 40); break; }
+    }
+  }
+
+  // 3. Extract client name
+  for (const l of lines) {
+    const m = l.match(/^(?:nom(?:\s+complet)?|client|name|receiver|destinataire|to|mr|mme|madame|monsieur)\s*[:\-.]?\s*(.+)$/i);
+    if (m) {
+      const candidate = m[1].replace(/[\d+()]/g, '').trim();
+      if (candidate.length >= 3) { name = candidate.slice(0, 50); break; }
+    }
+  }
+  if (!name) {
+    const skipRe = /(?:shipping|mark|china|guangzhou|yiwu|shenzhen|foshan|air|sea|express|cargo|transit|tel|phone|whatsapp|wa|kg|cbm|box|ctn|carton|piece|pcs)/i;
+    for (const l of lines) {
+      const lettersOnly = l.replace(/[^a-zA-ZÀ-ÿ\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (lettersOnly.length >= 3 && lettersOnly.length <= 42 && !skipRe.test(lettersOnly) && (!city || lettersOnly.toLowerCase() !== city.toLowerCase())) {
+        name = lettersOnly;
+        break;
+      }
+    }
+  }
+
+  return { name, phone, city, raw: lines.slice(0, 6).join(' · ') };
+}
+
+function highlightFilledInput(el) {
+  if (!el) return;
+  el.style.borderColor = '#10b981';
+  el.style.backgroundColor = '#ecfdf5';
+  setTimeout(() => {
+    el.style.borderColor = '';
+    el.style.backgroundColor = '';
+  }, 2200);
+}
+
+async function scanShippingMarkImage(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  const statusEl = document.getElementById('sm-scan-status');
+  const setStatus = (html, cls = 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]') => {
+    if (!statusEl) return;
+    statusEl.className = 'rounded-xl border px-3 py-2 text-[11px] font-medium ' + cls;
+    statusEl.innerHTML = html;
+    statusEl.classList.remove('hidden');
+  };
+
+  setStatus('Chargement du lecteur de texte...');
+  try {
+    const Tesseract = await loadTesseractLib();
+    setStatus('Lecture du shipping mark en cours...');
+    const res = await Tesseract.recognize(file, 'fra+eng', {
+      logger: (m) => {
+        if (m && m.status === 'recognizing text' && typeof m.progress === 'number') {
+          setStatus('Lecture du shipping mark... <strong>' + Math.round(m.progress * 100) + '%</strong>');
+        }
+      }
+    });
+    const text = (res && res.data && res.data.text) ? res.data.text : '';
+    const parsed = parseShippingMarkText(text);
+
+    const nameEl = document.getElementById('unk-name');
+    const waEl = document.getElementById('unk-wa');
+    const cityEl = document.getElementById('unk-city');
+    let filledCount = 0;
+
+    if (parsed.name && nameEl) { nameEl.value = parsed.name; highlightFilledInput(nameEl); filledCount++; }
+    if (parsed.phone && waEl) { waEl.value = parsed.phone; highlightFilledInput(waEl); filledCount++; }
+    if (parsed.city && cityEl) { cityEl.value = parsed.city; highlightFilledInput(cityEl); filledCount++; }
+
+    if (filledCount > 0) {
+      setStatus(
+        '<strong>' + filledCount + ' champ(s) pré-rempli(s) !</strong> Vérifiez et complétez si besoin, puis cochez le mode manuellement.' +
+        (parsed.raw ? '<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ' + esc(parsed.raw) + '</div>' : ''),
+        'bg-emerald-50 border-emerald-200 text-emerald-800'
+      );
+      toast('Shipping mark lu avec succès !', 'success');
+    } else {
+      setStatus(
+        'Aucun texte clair détecté. Prenez une photo plus proche et bien éclairée, ou remplissez à la main.' +
+        (parsed.raw ? '<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ' + esc(parsed.raw) + '</div>' : ''),
+        'bg-amber-50 border-amber-200 text-amber-800'
+      );
+    }
+  } catch (err) {
+    console.error('OCR shipping mark:', err);
+    setStatus('Lecture impossible (vérifiez votre connexion internet). Vous pouvez remplir les champs manuellement.', 'bg-rose-50 border-rose-200 text-rose-700');
+  } finally {
+    input.value = '';
+  }
+}
+
 function openUnknownForm(code) {
   const modes = getCurrentForwarderModes();
   openSheet('Colis sans réservation', `
     <form onsubmit="submitUnknown(event, '${esc(code)}')" class="space-y-3.5 text-xs">
       <div class="p-3 rounded-2xl bg-[#fff8f3] text-[#c85e1e] border border-[#ee813c]/25 flex items-start gap-2.5">
         <i data-lucide="alert-triangle" class="w-4 h-4 shrink-0 mt-0.5 text-[#ee813c]"></i>
-        <span>Aucune réservation trouvée. Renseignez obligatoirement le client avant validation.</span>
+        <span>Aucune réservation trouvée. Scannez le shipping mark ou remplissez les infos du client.</span>
       </div>
+
+      <!-- Shipping Mark OCR Scanner -->
+      <label class="w-full py-3 px-4 rounded-2xl bg-[#0f2532] hover:bg-[#163447] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer active:scale-[0.98] transition">
+        <i data-lucide="scan-text" class="w-4 h-4 text-[#ee813c]"></i>
+        <span>Scanner le shipping mark (auto-remplissage)</span>
+        <input type="file" accept="image/*" capture="environment" class="hidden" onchange="scanShippingMarkImage(this)" />
+      </label>
+      <div id="sm-scan-status" class="hidden"></div>
+
       <div>
         <label class="font-semibold block mb-1 text-[#0f2532]">Numéro de suivi officiel</label>
         <input value="${esc(code)}" disabled class="input-ui w-full px-3.5 py-2.5 rounded-xl font-mono font-bold opacity-75" />
       </div>
       <div>
         <label class="font-semibold block mb-1 text-[#0f2532]">Nom complet du client <span class="text-[#ee813c]">*</span></label>
-        <input name="name" required placeholder="ex: Joseph Mbala" class="input-ui w-full px-3.5 py-3 rounded-xl" />
+        <input id="unk-name" name="name" required placeholder="ex: Joseph Mbala" class="input-ui w-full px-3.5 py-3 rounded-xl transition" />
       </div>
       <div>
         <label class="font-semibold block mb-1 text-[#0f2532]">Numéro WhatsApp <span class="text-[#ee813c]">*</span></label>
-        <input name="wa" required placeholder="+243 97..." class="input-ui w-full px-3.5 py-3 rounded-xl font-mono" />
+        <input id="unk-wa" name="wa" required placeholder="+243 97..." class="input-ui w-full px-3.5 py-3 rounded-xl font-mono transition" />
       </div>
       <div>
         <label class="font-semibold block mb-1 text-[#0f2532]">Ville de destination <span class="text-[#ee813c]">*</span></label>
-        <input name="city" required value="Kinshasa" class="input-ui w-full px-3.5 py-3 rounded-xl" />
+        <input id="unk-city" name="city" required value="Kinshasa" class="input-ui w-full px-3.5 py-3 rounded-xl transition" />
       </div>
       <div>
         <div class="flex items-center justify-between mb-1.5">
