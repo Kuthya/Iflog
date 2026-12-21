@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iflog-pwa-v31';
+const CACHE_NAME = 'iflog-pwa-v32';
 const APP_SHELL = [
   './',
   './index.html',
@@ -34,6 +34,45 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       }).catch(() => caches.match('./index.html'));
+    })
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const data = event.notification.data || {};
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.focus();
+          client.postMessage({ type: 'IFLOG_NOTIF_CLICK', data });
+          return;
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow('./');
+      }
+    })
+  );
+});
+
+self.addEventListener('push', (event) => {
+  let payload = { title: 'IFLOG', body: 'Nouvelle mise à jour de votre colis.', data: {} };
+  try {
+    if (event.data) payload = Object.assign(payload, event.data.json());
+  } catch (e) {
+    if (event.data) payload.body = event.data.text();
+  }
+  event.waitUntil(
+    self.registration.showNotification(payload.title || 'IFLOG', {
+      body: payload.body || '',
+      icon: './icon-192.png',
+      badge: './icon-192.png',
+      vibrate: [200, 100, 200],
+      renotify: true,
+      tag: 'iflog-push-' + Date.now(),
+      data: payload.data || {}
     })
   );
 });

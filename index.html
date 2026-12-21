@@ -761,7 +761,99 @@ function getRoleNotifications() {
 function getUnreadNotifCount() {
   return getRoleNotifications().filter(n => !n.read).length;
 }
-function pushNotification({ role, title, body, icon = 'bell', tone = 'orange', action = null }) {
+function playNotifChime() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [587.33, 880].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + i * 0.11);
+      gain.gain.setValueAtTime(0.0001, now + i * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.11 + 0.28);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + i * 0.11);
+      osc.stop(now + i * 0.11 + 0.30);
+    });
+  } catch (e) {}
+}
+
+function getNotifPermissionState() {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission;
+}
+
+async function showSystemNotification(title, body, data = {}) {
+  playNotifChime();
+  if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    try { navigator.vibrate([180, 90, 180]); } catch (e) {}
+  }
+  if (getNotifPermissionState() !== 'granted') return false;
+  const opts = {
+    body: body || '',
+    icon: './icon-192.png',
+    badge: './icon-192.png',
+    vibrate: [200, 100, 200],
+    renotify: true,
+    tag: 'iflog-' + Date.now(),
+    data: data || {}
+  };
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && reg.showNotification) {
+        await reg.showNotification(title || 'IFLOG', opts);
+        return true;
+      }
+    }
+  } catch (e) {}
+  try {
+    new Notification(title || 'IFLOG', opts);
+    return true;
+  } catch (e) { return false; }
+}
+
+async function requestSystemNotifPermission() {
+  if (typeof Notification === 'undefined') {
+    toast("Ce navigateur ne prend pas en charge les notifications système.", 'warning');
+    return;
+  }
+  try {
+    const res = await Notification.requestPermission();
+    if (res === 'granted') {
+      toast('Notifications système activées !', 'success');
+      await showSystemNotification('IFLOG · Alertes activées', 'Vous recevrez maintenant les réservations et mises à jour de colis ici.', { type: 'test' });
+    } else if (res === 'denied') {
+      toast("Notifications bloquées. Autorisez-les dans les paramètres de votre navigateur.", 'warning');
+    }
+    openNotificationsSheet();
+  } catch (e) {
+    toast("Impossible d'activer les notifications.", 'error');
+  }
+}
+
+async function supaInsertNotification({ userId, role, title, body, actionType = null, actionTarget = null }) {
+  if (!supabaseReady || !supabaseClient || !isValidUuid(userId)) return;
+  try {
+    const { error } = await supabaseClient.from('notifications').insert({
+      user_id: userId,
+      role: role === 'forwarder' ? 'forwarder' : 'client',
+      title: String(title || 'IFLOG'),
+      body: String(body || ''),
+      action_type: actionType,
+      action_target: actionTarget ? String(actionTarget) : null,
+      is_read: false
+    });
+    if (error) console.warn('supaInsertNotification:', error);
+  } catch (err) { console.warn('supaInsertNotification:', err); }
+}
+
+function pushNotification({ role, title, body, icon = 'bell', tone = 'orange', action = null, targetUserId = null, silentSystem = false }) {
   if (!state.notifications) state.notifications = [];
   state.notifications.unshift({
     id: 'n-' + Date.now() + '-' + Math.floor(Math.random() * 999),
@@ -775,6 +867,36 @@ function pushNotification({ role, title, body, icon = 'bell', tone = 'orange', a
     action
   });
   saveState();
+  if (targetUserId && isValidUuid(targetUserId)) {
+    supaInsertNotification({
+      userId: targetUserId,
+      role,
+      title,
+      body,
+      actionType: action ? action.type : null,
+      actionTarget: action ? (action.tracking || action.id || null) : null
+    });
+  }
+  if (!silentSystem && state.session && state.session.role === role && (!targetUserId || targetUserId === state.session.userId)) {
+    showSystemNotification(title, body, action || {});
+  }
+}
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', (event) => {
+    if (event.data && event.data.type === 'IFLOG_NOTIF_CLICK') {
+      const d = event.data.data || {};
+      if (d.type === 'parcel' && (d.tracking || d.target)) {
+        const trk = d.tracking || d.target;
+        state.tab = state.session && state.session.role === 'client' ? 'home' : 'parcels';
+        renderAll();
+        setTimeout(() => { if (typeof openParcelSheet === 'function') openParcelSheet(trk); }, 150);
+      } else if (d.type === 'reservation') {
+        state.tab = state.session && state.session.role === 'forwarder' ? 'reservations' : 'home';
+        renderAll();
+      }
+    }
+  });
 }
 function markAllNotifsRead() {
   if (!state.session) return;
@@ -789,6 +911,9 @@ function handleNotificationClick(id) {
   if (!n) return;
   n.read = true;
   saveState();
+  if (supabaseReady && supabaseClient && isValidUuid(n.id)) {
+    supabaseClient.from('notifications').update({ is_read: true }).eq('id', n.id).then(() => {});
+  }
   closeSheet();
 
   const act = n.action || {};
@@ -829,8 +954,25 @@ function openNotificationsSheet() {
     sky: 'bg-sky-50 text-sky-600 border-sky-200',
     navy: 'bg-[#0f2532]/10 text-[#0f2532] border-[#0f2532]/15'
   };
+  const perm = getNotifPermissionState();
+  const permBanner = perm === 'granted' ? `
+      <div class="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-emerald-800 text-[11px]">
+        <span class="flex items-center gap-1.5 font-bold"><i data-lucide="bell-ring" class="w-3.5 h-3.5 text-emerald-600"></i> Alertes système activées</span>
+        <button onclick="showSystemNotification('IFLOG · Test', 'Vos notifications avec son fonctionnent parfaitement.', {type:'test'})" class="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[10px]">Tester</button>
+      </div>` : (perm === 'default' ? `
+      <div class="p-3 rounded-2xl bg-[#fff8f3] border border-[#ee813c]/30 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <div class="font-display font-bold text-[12px] text-[#0f2532]">Recevoir les alertes avec son</div>
+          <div class="text-[10.5px] text-slate-600">Activez le centre de notification pour les réservations et scans.</div>
+        </div>
+        <button onclick="requestSystemNotifPermission()" class="px-3 py-2 rounded-xl bg-[#ee813c] text-white font-bold text-[11px] shrink-0 shadow-sm">Activer</button>
+      </div>` : (perm === 'denied' ? `
+      <div class="px-3 py-2 rounded-2xl bg-rose-50 border border-rose-200 text-rose-700 text-[10.5px] font-medium">
+        Notifications bloquées par votre navigateur. Vous pouvez les réactiver dans les réglages du site.
+      </div>` : ''));
   openSheet(`Notifications${unread ? ` (${unread})` : ''}`, `
     <div class="space-y-3 text-xs">
+      ${permBanner}
       ${unread > 0 ? `
         <div class="flex items-center justify-between px-0.5">
           <span class="text-[11px] font-semibold text-slate-500">${unread} non lue${unread > 1 ? 's' : ''}</span>
@@ -1702,7 +1844,18 @@ function subscribeSupabaseRealtime() {
       .channel('iflog-live')
       .on('postgres_changes', { event: '*', schema: 'public', table: 'parcels' }, () => loadLiveSupabaseData())
       .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, () => loadLiveSupabaseData())
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, () => loadLiveSupabaseData())
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications' }, (payload) => {
+        const row = payload && payload.new ? payload.new : null;
+        if (row && state.session && row.user_id === state.session.userId) {
+          showSystemNotification(row.title || 'IFLOG', row.body || '', {
+            type: row.action_type || '',
+            target: row.action_target || '',
+            tracking: row.action_type === 'parcel' ? row.action_target : ''
+          });
+        }
+        loadLiveSupabaseData();
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'notifications' }, () => loadLiveSupabaseData())
       .subscribe();
   } catch (err) { console.warn('Realtime subscribe:', err); }
 }
@@ -2875,7 +3028,8 @@ function submitMobileBooking(e) {
     body: `${cName} a réservé le colis ${trackingNumber} (${rMode}). Touchez pour valider.`,
     icon: 'calendar-plus',
     tone: 'orange',
-    action: { type: 'reservation', id: newResId }
+    action: { type: 'reservation', id: newResId },
+    targetUserId: chosenAgency ? chosenAgency.ownerId : null
   });
   pushNotification({
     role: 'client',
@@ -3658,6 +3812,16 @@ function handleScan(code) {
         if (!r || !r.ok) toast('Erreur sauvegarde colis : ' + ((r && r.error) || 'inconnue'), 'error');
         else saveState();
       });
+      if (p.clientId) {
+        supaInsertNotification({
+          userId: p.clientId,
+          role: 'client',
+          title: `Colis ${p.tracking} : ${info.label}`,
+          body: `${p.agencyName} a mis à jour votre colis : ${info.target}.`,
+          actionType: 'parcel',
+          actionTarget: p.tracking
+        });
+      }
       openWaSheet(p, info.target);
       return;
     }
@@ -3676,6 +3840,16 @@ function handleScan(code) {
     if (!r || !r.ok) toast('Erreur mise à jour colis : ' + ((r && r.error) || 'inconnue'), 'error');
     else saveState();
   });
+  if (existing.clientId) {
+    supaInsertNotification({
+      userId: existing.clientId,
+      role: 'client',
+      title: `Colis ${existing.tracking} : ${info.label}`,
+      body: `${getAgencyName(existing)} a mis à jour votre colis : ${info.target}.`,
+      actionType: 'parcel',
+      actionTarget: existing.tracking
+    });
+  }
   openWaSheet(existing, info.target);
 }
 
@@ -3969,6 +4143,16 @@ function updateFwdResStatus(id, status) {
   supaUpdateReservationStatus(r).then(res => {
     if (!res || !res.ok) toast('Erreur sauvegarde statut : ' + ((res && res.error) || 'inconnue'), 'error');
   });
+  if (r.clientId) {
+    supaInsertNotification({
+      userId: r.clientId,
+      role: 'client',
+      title: `Réservation ${status.toLowerCase()}`,
+      body: `${getAgencyName(r)} a mis votre réservation ${r.trackingNumber} en statut : ${status}.`,
+      actionType: 'reservation',
+      actionTarget: r.id
+    });
+  }
   toast(`Réservation ${id} : ${status}`, status === 'Acceptée' ? 'success' : 'warning');
   renderAll();
 }
