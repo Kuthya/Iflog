@@ -1088,7 +1088,7 @@ function openSheet(title, html) {
   root.classList.remove('hidden'); root.classList.add('flex');
   if (window.lucide) lucide.createIcons();
 }
-function closeSheet() {
+function closeSheet() { if (typeof stopShippingMarkCamera === 'function') stopShippingMarkCamera();
   const root = document.getElementById('sheet-root');
   root.classList.add('hidden'); root.classList.remove('flex');
 }
@@ -4097,7 +4097,183 @@ function toggleUnknownMode(btn, value) {
   });
 }
 
-function compressShippingMarkImage(file, maxDim = 1024, quality = 0.78) {
+let smLiveStream = null;
+let smLiveTimer = null;
+let smLiveBusy = false;
+let smLiveStartedAt = 0;
+
+function stopShippingMarkCamera() {
+  if (smLiveTimer) { clearInterval(smLiveTimer); smLiveTimer = null; }
+  if (smLiveStream) {
+    try { smLiveStream.getTracks().forEach(t => t.stop()); } catch (e) {}
+    smLiveStream = null;
+  }
+  smLiveBusy = false;
+  const box = document.getElementById('sm-live-box');
+  if (box) box.classList.add('hidden');
+}
+
+function setSmScanStatus(html, cls = 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]') {
+  const statusEl = document.getElementById('sm-scan-status');
+  if (!statusEl) return;
+  statusEl.className = 'rounded-xl border px-3 py-2.5 text-[11px] font-medium leading-snug ' + cls;
+  statusEl.innerHTML = html;
+  statusEl.classList.remove('hidden');
+}
+
+function applyAiShippingMarkResult(data, elapsedSec) {
+  const nameEl = document.getElementById('unk-name');
+  const waEl = document.getElementById('unk-wa');
+  const cityEl = document.getElementById('unk-city');
+  const descEl = document.getElementById('unk-desc');
+  let filledCount = 0;
+
+  if (data.name && nameEl) { nameEl.value = data.name; highlightFilledInput(nameEl); filledCount++; }
+  if (data.phone && waEl) { waEl.value = data.phone; highlightFilledInput(waEl); filledCount++; }
+  if (data.city && cityEl) { cityEl.value = data.city; highlightFilledInput(cityEl); filledCount++; }
+  if (data.description && descEl) { descEl.value = data.description; highlightFilledInput(descEl); filledCount++; }
+
+  if (filledCount > 0) {
+    const modelLabel = data.model ? ` · ${esc(data.model)}` : '';
+    setSmScanStatus(
+      `<strong>Lu par IA en ${elapsedSec} s : ${filledCount} champ(s) pré-rempli(s) !</strong> Vérifiez si besoin et cochez le mode manuellement.` +
+      (data.raw_text ? `<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ${esc(data.raw_text)}${modelLabel}</div>` : ''),
+      'bg-emerald-50 border-emerald-200 text-emerald-800'
+    );
+    try { if (typeof playNotifChime === 'function') playNotifChime(); } catch (e) {}
+    toast(`Shipping mark lu en ${elapsedSec} s !`, 'success');
+  }
+  return filledCount;
+}
+
+async function callShippingMarkAI(base64, mimeType = 'image/jpeg', timeoutMs = 12000) {
+  const supaUrl = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_URL) || '').trim();
+  const supaKey = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_ANON_KEY) || '').trim();
+  if (!supaUrl || !supaKey) throw new Error('Configuration Supabase manquante.');
+
+  let authToken = supaKey;
+  if (supabaseReady && supabaseClient) {
+    try {
+      const { data } = await supabaseClient.auth.getSession();
+      if (data && data.session && data.session.access_token) authToken = data.session.access_token;
+    } catch (e) {}
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const endpoint = `${supaUrl.replace(/\/$/, '')}/functions/v1/scan-shipping-mark`;
+
+  try {
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken}`,
+        'apikey': supaKey
+      },
+      body: JSON.stringify({ imageBase64: base64, mimeType }),
+      signal: controller.signal
+    });
+    if (resp.status === 404) {
+      const err = new Error('NOT_DEPLOYED');
+      err.code = 'NOT_DEPLOYED';
+      throw err;
+    }
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || `Erreur serveur (${resp.status})`);
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function startLiveShippingMarkScan() {
+  stopShippingMarkCamera();
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    setSmScanStatus('Caméra en direct indisponible ici. Utilisez le bouton <strong>Photo</strong> à droite.', 'bg-amber-50 border-amber-200 text-amber-800');
+    return;
+  }
+  const box = document.getElementById('sm-live-box');
+  const video = document.getElementById('sm-live-video');
+  const hint = document.getElementById('sm-live-hint');
+  if (!box || !video) return;
+
+  try {
+    smLiveStream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      audio: false
+    });
+    video.srcObject = smLiveStream;
+    await video.play();
+    box.classList.remove('hidden');
+    setSmScanStatus('Caméra active : <strong>visez simplement le shipping mark</strong>, l\'IA remplit automatiquement sans appuyer.', 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]');
+    smLiveStartedAt = Date.now();
+    let attempts = 0;
+
+    smLiveTimer = setInterval(async () => {
+      if (smLiveBusy || !smLiveStream || !document.getElementById('sm-live-video')) return;
+      if (video.readyState < 2 || !video.videoWidth) return;
+      smLiveBusy = true;
+      attempts += 1;
+      const t0 = Date.now();
+      if (hint) hint.textContent = `Analyse IA automatique... (${attempts})`;
+
+      try {
+        const maxDim = 820;
+        let w = video.videoWidth;
+        let h = video.videoHeight;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+          else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        const base64 = dataUrl.split(',')[1] || '';
+        if (!base64) { smLiveBusy = false; return; }
+
+        const data = await callShippingMarkAI(base64, 'image/jpeg', 9500);
+        const elapsed = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
+        const filled = applyAiShippingMarkResult(data, elapsed);
+        if (filled > 0) {
+          stopShippingMarkCamera();
+          return;
+        }
+        if (hint) hint.textContent = 'Rapprochez l\'étiquette...';
+      } catch (err) {
+        if (err && err.code === 'NOT_DEPLOYED') {
+          stopShippingMarkCamera();
+          setSmScanStatus('<strong>Module IA non encore déployé sur Supabase.</strong> Déployez <code>scan-shipping-mark</code> avec <code>GEMINI_API_KEY</code>.', 'bg-amber-50 border-amber-200 text-amber-900');
+          return;
+        }
+        const msg = (err && err.name === 'AbortError') ? 'Délai dépassé (connexion lente).' : ((err && err.message) || 'Erreur IA');
+        if (attempts >= 2 && /Gemini|GEMINI_API_KEY|API key|quota|401|403/i.test(msg)) {
+          stopShippingMarkCamera();
+          setSmScanStatus(`<strong>Analyse IA impossible :</strong> ${esc(msg)}`, 'bg-rose-50 border-rose-200 text-rose-800');
+          toast('Vérifiez votre clé GEMINI_API_KEY.', 'warning');
+          return;
+        }
+        if (hint) hint.textContent = 'Nouvelle tentative auto...';
+      } finally {
+        smLiveBusy = false;
+      }
+
+      if (attempts >= 12) {
+        stopShippingMarkCamera();
+        setSmScanStatus('Aucun shipping mark clair détecté. Reprenez en mode <strong>Scanner en direct</strong> plus près ou utilisez <strong>Photo</strong>.', 'bg-amber-50 border-amber-200 text-amber-800');
+      }
+    }, 1700);
+  } catch (err) {
+    stopShippingMarkCamera();
+    setSmScanStatus('Accès caméra refusé. Utilisez le bouton <strong>Photo</strong> à droite ou remplissez manuellement.', 'bg-amber-50 border-amber-200 text-amber-800');
+  }
+}
+
+function compressShippingMarkImage(file, maxDim = 960, quality = 0.75) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onerror = () => reject(new Error('Impossible de lire la photo.'));
@@ -4114,8 +4290,7 @@ function compressShippingMarkImage(file, maxDim = 1024, quality = 0.78) {
         const canvas = document.createElement('canvas');
         canvas.width = w;
         canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
         const dataUrl = canvas.toDataURL('image/jpeg', quality);
         resolve({ dataUrl, base64: dataUrl.split(',')[1] || '', mimeType: 'image/jpeg' });
       };
@@ -4138,101 +4313,30 @@ function highlightFilledInput(el) {
 async function scanShippingMarkImage(input) {
   const file = input && input.files && input.files[0];
   if (!file) return;
-  const statusEl = document.getElementById('sm-scan-status');
-  const setStatus = (html, cls = 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]') => {
-    if (!statusEl) return;
-    statusEl.className = 'rounded-xl border px-3 py-2.5 text-[11px] font-medium leading-snug ' + cls;
-    statusEl.innerHTML = html;
-    statusEl.classList.remove('hidden');
-  };
-
+  stopShippingMarkCamera();
   const t0 = Date.now();
-  setStatus('Optimisation de la photo et analyse IA en cours...');
-
+  setSmScanStatus('Analyse IA rapide en cours...');
   try {
-    const { base64, mimeType } = await compressShippingMarkImage(file, 1024, 0.78);
+    const { base64, mimeType } = await compressShippingMarkImage(file, 960, 0.75);
     if (!base64) throw new Error('Image vide après compression.');
-
-    const supaUrl = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_URL) || '').trim();
-    const supaKey = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_ANON_KEY) || '').trim();
-    if (!supaUrl || !supaKey) throw new Error('Configuration Supabase manquante.');
-
-    let authToken = supaKey;
-    if (supabaseReady && supabaseClient) {
-      try {
-        const { data } = await supabaseClient.auth.getSession();
-        if (data && data.session && data.session.access_token) authToken = data.session.access_token;
-      } catch (e) {}
-    }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    const endpoint = `${supaUrl.replace(/\/$/, '')}/functions/v1/scan-shipping-mark`;
-
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${authToken}`,
-        'apikey': supaKey
-      },
-      body: JSON.stringify({ imageBase64: base64, mimeType }),
-      signal: controller.signal
-    });
-    clearTimeout(timer);
-
-    if (resp.status === 404) {
-      setStatus(
-        '<strong>Module IA non encore activé sur Supabase.</strong> Déployez la fonction <code>scan-shipping-mark</code> avec votre clé <code>GEMINI_API_KEY</code> (fichier fourni).',
-        'bg-amber-50 border-amber-200 text-amber-900'
-      );
-      toast('Activez la fonction IA scan-shipping-mark sur Supabase.', 'warning');
-      return;
-    }
-
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data.error || `Erreur serveur (${resp.status})`);
-    }
-
+    const data = await callShippingMarkAI(base64, mimeType, 12000);
     const elapsed = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
-    const nameEl = document.getElementById('unk-name');
-    const waEl = document.getElementById('unk-wa');
-    const cityEl = document.getElementById('unk-city');
-    const descEl = document.getElementById('unk-desc');
-    let filledCount = 0;
-
-    if (data.name && nameEl) { nameEl.value = data.name; highlightFilledInput(nameEl); filledCount++; }
-    if (data.phone && waEl) { waEl.value = data.phone; highlightFilledInput(waEl); filledCount++; }
-    if (data.city && cityEl) {
-      cityEl.value = data.country ? `${data.city}` : data.city;
-      highlightFilledInput(cityEl);
-      filledCount++;
-    }
-    if (data.description && descEl) { descEl.value = data.description; highlightFilledInput(descEl); filledCount++; }
-
-    if (filledCount > 0) {
-      setStatus(
-        `<strong>Lu par IA en ${elapsed} s : ${filledCount} champ(s) pré-rempli(s) !</strong> Vérifiez si besoin et cochez le mode manuellement.` +
-        (data.raw_text ? `<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ${esc(data.raw_text)}</div>` : ''),
-        'bg-emerald-50 border-emerald-200 text-emerald-800'
-      );
-      toast(`Shipping mark analysé en ${elapsed} s !`, 'success');
-    } else {
-      setStatus(
-        `Analyse terminée (${elapsed} s), mais aucun champ clair détecté. Reprenez la photo de plus près ou remplissez manuellement.`,
-        'bg-amber-50 border-amber-200 text-amber-800'
-      );
+    const filled = applyAiShippingMarkResult(data, elapsed);
+    if (filled === 0) {
+      setSmScanStatus(`Analyse terminée (${elapsed} s), aucun champ clair détecté. Reprenez la photo de plus près ou remplissez manuellement.`, 'bg-amber-50 border-amber-200 text-amber-800');
     }
   } catch (err) {
-    const isAbort = err && err.name === 'AbortError';
-    setStatus(
-      isAbort
-        ? '<strong>Délai dépassé (15 s).</strong> Vérifiez la connexion internet et réessayez.'
-        : `<strong>Analyse IA impossible :</strong> ${esc((err && err.message) || 'Erreur inconnue')}`,
-      'bg-rose-50 border-rose-200 text-rose-800'
-    );
-    toast(isAbort ? 'Connexion trop lente pour l\'IA.' : 'Erreur d\'analyse IA.', 'warning');
+    if (err && err.code === 'NOT_DEPLOYED') {
+      setSmScanStatus('<strong>Module IA non encore déployé sur Supabase.</strong> Déployez <code>scan-shipping-mark</code> avec <code>GEMINI_API_KEY</code>.', 'bg-amber-50 border-amber-200 text-amber-900');
+    } else {
+      const isAbort = err && err.name === 'AbortError';
+      setSmScanStatus(
+        isAbort
+          ? '<strong>Délai dépassé (12 s).</strong> Vérifiez la connexion internet et réessayez.'
+          : `<strong>Analyse IA impossible :</strong> ${esc((err && err.message) || 'Erreur inconnue')}`,
+        'bg-rose-50 border-rose-200 text-rose-800'
+      );
+    }
   } finally {
     if (input) input.value = '';
   }
@@ -4247,13 +4351,35 @@ function openUnknownForm(code) {
         <span>Aucune réservation trouvée. Scannez le shipping mark ou remplissez les infos du client.</span>
       </div>
 
-      <!-- Shipping Mark AI Vision Scanner -->
-      <label class="w-full py-3 px-4 rounded-2xl bg-[#0f2532] hover:bg-[#163447] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer active:scale-[0.98] transition">
-        <i data-lucide="sparkles" class="w-4 h-4 text-[#ee813c]"></i>
-        <span>Scanner le shipping mark avec l'IA</span>
-        <input type="file" accept="image/*" capture="environment" class="hidden" onchange="scanShippingMarkImage(this)" />
-      </label>
-      <div id="sm-scan-status" class="hidden"></div>
+      <!-- Shipping Mark AI Vision Live Auto-Scanner -->
+      <div class="space-y-2">
+        <div class="flex gap-2">
+          <button type="button" onclick="startLiveShippingMarkScan()" class="flex-1 py-3 px-4 rounded-2xl bg-[#0f2532] hover:bg-[#163447] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-[0.98] transition">
+            <i data-lucide="scan-line" class="w-4 h-4 text-[#ee813c]"></i>
+            <span>Scanner en direct (IA auto)</span>
+          </button>
+          <label class="py-3 px-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-[#0f2532] font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition shrink-0" title="Choisir une photo">
+            <i data-lucide="image" class="w-4 h-4 text-[#ee813c]"></i>
+            <span>Photo</span>
+            <input type="file" accept="image/*" class="hidden" onchange="scanShippingMarkImage(this)" />
+          </label>
+        </div>
+
+        <div id="sm-live-box" class="hidden relative rounded-2xl overflow-hidden bg-black border-2 border-[#ee813c]/70 shadow-lg">
+          <video id="sm-live-video" playsinline muted autoplay class="w-full h-48 object-cover"></video>
+          <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div class="w-[82%] h-[66%] rounded-xl border-2 border-white/85 relative shadow-[0_0_0_999px_rgba(15,37,50,0.45)]">
+              <div class="absolute left-2 right-2 h-0.5 bg-[#ee813c] shadow-[0_0_10px_#ee813c] animate-pulse top-1/2 -translate-y-1/2"></div>
+            </div>
+          </div>
+          <div class="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2">
+            <span id="sm-live-hint" class="px-2.5 py-1 rounded-full bg-[#0f2532]/85 text-white text-[10px] font-bold backdrop-blur-sm">Visez le shipping mark...</span>
+            <button type="button" onclick="stopShippingMarkCamera()" class="px-2.5 py-1 rounded-full bg-rose-600 text-white text-[10px] font-bold shadow">Arrêter</button>
+          </div>
+        </div>
+
+        <div id="sm-scan-status" class="hidden"></div>
+      </div>
 
       <div>
         <label class="font-semibold block mb-1 text-[#0f2532]">Numéro de suivi officiel</label>
