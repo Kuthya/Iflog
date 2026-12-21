@@ -4097,74 +4097,32 @@ function toggleUnknownMode(btn, value) {
   });
 }
 
-let tesseractLoadPromise = null;
-function loadTesseractLib() {
-  if (window.Tesseract && window.Tesseract.recognize) return Promise.resolve(window.Tesseract);
-  if (tesseractLoadPromise) return tesseractLoadPromise;
-  tesseractLoadPromise = new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
-    s.onload = () => resolve(window.Tesseract);
-    s.onerror = () => { tesseractLoadPromise = null; reject(new Error('Impossible de charger le lecteur OCR.')); };
-    document.head.appendChild(s);
+function compressShippingMarkImage(file, maxDim = 1024, quality = 0.78) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Impossible de lire la photo.'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Format d\'image non pris en charge.'));
+      img.onload = () => {
+        let w = img.width || 800;
+        let h = img.height || 800;
+        if (w > maxDim || h > maxDim) {
+          if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+          else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve({ dataUrl, base64: dataUrl.split(',')[1] || '', mimeType: 'image/jpeg' });
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
   });
-  return tesseractLoadPromise;
-}
-
-function parseShippingMarkText(rawText) {
-  const clean = String(rawText || '').replace(/\r/g, '\n').replace(/[\t]+/g, ' ');
-  const lines = clean.split('\n').map(l => l.trim()).filter(l => l.length >= 2);
-  let phone = '';
-  let city = '';
-  let name = '';
-
-  // 1. Extract WhatsApp / Phone number
-  const phoneMatch = clean.match(/(?:\+|00)?\s*\d[\d\s\-().]{7,18}\d/);
-  if (phoneMatch) {
-    const digits = phoneMatch[0].replace(/[^0-9+]/g, '');
-    if (digits.replace(/[^0-9]/g, '').length >= 8) {
-      phone = digits.startsWith('00') ? '+' + digits.slice(2) : digits;
-    }
-  }
-
-  // 2. Known destination cities
-  const knownCities = [
-    'Kinshasa', 'Lubumbashi', 'Butembo', 'Beni', 'Goma', 'Bukavu', 'Kisangani',
-    'Matadi', 'Mbuji-Mayi', 'Kananga', 'Kolwezi', 'Likasi', 'Brazzaville', 'Pointe-Noire',
-    'Abidjan', 'Douala', 'Yaoundé', 'Yaounde', 'Dakar', 'Kigali', 'Kampala', 'Nairobi',
-    'Bujumbura', 'Luanda', 'Libreville', 'Cotonou', 'Lomé', 'Lome', 'Bamako', 'Dubaï', 'Dubai'
-  ];
-  const lowFull = clean.toLowerCase();
-  for (const c of knownCities) {
-    if (lowFull.includes(c.toLowerCase())) { city = c; break; }
-  }
-  if (!city) {
-    for (const l of lines) {
-      const m = l.match(/^(?:ville|city|dest(?:ination)?|to|adresse)\s*[:\-]\s*(.+)$/i);
-      if (m && m[1].trim().length >= 2) { city = m[1].trim().slice(0, 40); break; }
-    }
-  }
-
-  // 3. Extract client name
-  for (const l of lines) {
-    const m = l.match(/^(?:nom(?:\s+complet)?|client|name|receiver|destinataire|to|mr|mme|madame|monsieur)\s*[:\-.]?\s*(.+)$/i);
-    if (m) {
-      const candidate = m[1].replace(/[\d+()]/g, '').trim();
-      if (candidate.length >= 3) { name = candidate.slice(0, 50); break; }
-    }
-  }
-  if (!name) {
-    const skipRe = /(?:shipping|mark|china|guangzhou|yiwu|shenzhen|foshan|air|sea|express|cargo|transit|tel|phone|whatsapp|wa|kg|cbm|box|ctn|carton|piece|pcs)/i;
-    for (const l of lines) {
-      const lettersOnly = l.replace(/[^a-zA-ZÀ-ÿ\s'-]/g, ' ').replace(/\s+/g, ' ').trim();
-      if (lettersOnly.length >= 3 && lettersOnly.length <= 42 && !skipRe.test(lettersOnly) && (!city || lettersOnly.toLowerCase() !== city.toLowerCase())) {
-        name = lettersOnly;
-        break;
-      }
-    }
-  }
-
-  return { name, phone, city, raw: lines.slice(0, 6).join(' · ') };
 }
 
 function highlightFilledInput(el) {
@@ -4174,7 +4132,7 @@ function highlightFilledInput(el) {
   setTimeout(() => {
     el.style.borderColor = '';
     el.style.backgroundColor = '';
-  }, 2200);
+  }, 2600);
 }
 
 async function scanShippingMarkImage(input) {
@@ -4183,53 +4141,100 @@ async function scanShippingMarkImage(input) {
   const statusEl = document.getElementById('sm-scan-status');
   const setStatus = (html, cls = 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]') => {
     if (!statusEl) return;
-    statusEl.className = 'rounded-xl border px-3 py-2 text-[11px] font-medium ' + cls;
+    statusEl.className = 'rounded-xl border px-3 py-2.5 text-[11px] font-medium leading-snug ' + cls;
     statusEl.innerHTML = html;
     statusEl.classList.remove('hidden');
   };
 
-  setStatus('Chargement du lecteur de texte...');
-  try {
-    const Tesseract = await loadTesseractLib();
-    setStatus('Lecture du shipping mark en cours...');
-    const res = await Tesseract.recognize(file, 'fra+eng', {
-      logger: (m) => {
-        if (m && m.status === 'recognizing text' && typeof m.progress === 'number') {
-          setStatus('Lecture du shipping mark... <strong>' + Math.round(m.progress * 100) + '%</strong>');
-        }
-      }
-    });
-    const text = (res && res.data && res.data.text) ? res.data.text : '';
-    const parsed = parseShippingMarkText(text);
+  const t0 = Date.now();
+  setStatus('Optimisation de la photo et analyse IA en cours...');
 
+  try {
+    const { base64, mimeType } = await compressShippingMarkImage(file, 1024, 0.78);
+    if (!base64) throw new Error('Image vide après compression.');
+
+    const supaUrl = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_URL) || '').trim();
+    const supaKey = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_ANON_KEY) || '').trim();
+    if (!supaUrl || !supaKey) throw new Error('Configuration Supabase manquante.');
+
+    let authToken = supaKey;
+    if (supabaseReady && supabaseClient) {
+      try {
+        const { data } = await supabaseClient.auth.getSession();
+        if (data && data.session && data.session.access_token) authToken = data.session.access_token;
+      } catch (e) {}
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    const endpoint = `${supaUrl.replace(/\/$/, '')}/functions/v1/scan-shipping-mark`;
+
+    const resp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${authToken}`,
+        'apikey': supaKey
+      },
+      body: JSON.stringify({ imageBase64: base64, mimeType }),
+      signal: controller.signal
+    });
+    clearTimeout(timer);
+
+    if (resp.status === 404) {
+      setStatus(
+        '<strong>Module IA non encore activé sur Supabase.</strong> Déployez la fonction <code>scan-shipping-mark</code> avec votre clé <code>GEMINI_API_KEY</code> (fichier fourni).',
+        'bg-amber-50 border-amber-200 text-amber-900'
+      );
+      toast('Activez la fonction IA scan-shipping-mark sur Supabase.', 'warning');
+      return;
+    }
+
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.error || `Erreur serveur (${resp.status})`);
+    }
+
+    const elapsed = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
     const nameEl = document.getElementById('unk-name');
     const waEl = document.getElementById('unk-wa');
     const cityEl = document.getElementById('unk-city');
+    const descEl = document.getElementById('unk-desc');
     let filledCount = 0;
 
-    if (parsed.name && nameEl) { nameEl.value = parsed.name; highlightFilledInput(nameEl); filledCount++; }
-    if (parsed.phone && waEl) { waEl.value = parsed.phone; highlightFilledInput(waEl); filledCount++; }
-    if (parsed.city && cityEl) { cityEl.value = parsed.city; highlightFilledInput(cityEl); filledCount++; }
+    if (data.name && nameEl) { nameEl.value = data.name; highlightFilledInput(nameEl); filledCount++; }
+    if (data.phone && waEl) { waEl.value = data.phone; highlightFilledInput(waEl); filledCount++; }
+    if (data.city && cityEl) {
+      cityEl.value = data.country ? `${data.city}` : data.city;
+      highlightFilledInput(cityEl);
+      filledCount++;
+    }
+    if (data.description && descEl) { descEl.value = data.description; highlightFilledInput(descEl); filledCount++; }
 
     if (filledCount > 0) {
       setStatus(
-        '<strong>' + filledCount + ' champ(s) pré-rempli(s) !</strong> Vérifiez et complétez si besoin, puis cochez le mode manuellement.' +
-        (parsed.raw ? '<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ' + esc(parsed.raw) + '</div>' : ''),
+        `<strong>Lu par IA en ${elapsed} s : ${filledCount} champ(s) pré-rempli(s) !</strong> Vérifiez si besoin et cochez le mode manuellement.` +
+        (data.raw_text ? `<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ${esc(data.raw_text)}</div>` : ''),
         'bg-emerald-50 border-emerald-200 text-emerald-800'
       );
-      toast('Shipping mark lu avec succès !', 'success');
+      toast(`Shipping mark analysé en ${elapsed} s !`, 'success');
     } else {
       setStatus(
-        'Aucun texte clair détecté. Prenez une photo plus proche et bien éclairée, ou remplissez à la main.' +
-        (parsed.raw ? '<div class="text-[9.5px] text-slate-500 mt-1 truncate">Texte lu : ' + esc(parsed.raw) + '</div>' : ''),
+        `Analyse terminée (${elapsed} s), mais aucun champ clair détecté. Reprenez la photo de plus près ou remplissez manuellement.`,
         'bg-amber-50 border-amber-200 text-amber-800'
       );
     }
   } catch (err) {
-    console.error('OCR shipping mark:', err);
-    setStatus('Lecture impossible (vérifiez votre connexion internet). Vous pouvez remplir les champs manuellement.', 'bg-rose-50 border-rose-200 text-rose-700');
+    const isAbort = err && err.name === 'AbortError';
+    setStatus(
+      isAbort
+        ? '<strong>Délai dépassé (15 s).</strong> Vérifiez la connexion internet et réessayez.'
+        : `<strong>Analyse IA impossible :</strong> ${esc((err && err.message) || 'Erreur inconnue')}`,
+      'bg-rose-50 border-rose-200 text-rose-800'
+    );
+    toast(isAbort ? 'Connexion trop lente pour l\'IA.' : 'Erreur d\'analyse IA.', 'warning');
   } finally {
-    input.value = '';
+    if (input) input.value = '';
   }
 }
 
@@ -4242,10 +4247,10 @@ function openUnknownForm(code) {
         <span>Aucune réservation trouvée. Scannez le shipping mark ou remplissez les infos du client.</span>
       </div>
 
-      <!-- Shipping Mark OCR Scanner -->
+      <!-- Shipping Mark AI Vision Scanner -->
       <label class="w-full py-3 px-4 rounded-2xl bg-[#0f2532] hover:bg-[#163447] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md cursor-pointer active:scale-[0.98] transition">
-        <i data-lucide="scan-text" class="w-4 h-4 text-[#ee813c]"></i>
-        <span>Scanner le shipping mark (auto-remplissage)</span>
+        <i data-lucide="sparkles" class="w-4 h-4 text-[#ee813c]"></i>
+        <span>Scanner le shipping mark avec l'IA</span>
         <input type="file" accept="image/*" capture="environment" class="hidden" onchange="scanShippingMarkImage(this)" />
       </label>
       <div id="sm-scan-status" class="hidden"></div>
@@ -4265,6 +4270,10 @@ function openUnknownForm(code) {
       <div>
         <label class="font-semibold block mb-1 text-[#0f2532]">Ville de destination <span class="text-[#ee813c]">*</span></label>
         <input id="unk-city" name="city" required value="Kinshasa" class="input-ui w-full px-3.5 py-3 rounded-xl transition" />
+      </div>
+      <div>
+        <label class="font-semibold block mb-1 text-[#0f2532]">Produit / Description <span class="text-[10px] font-normal text-slate-400">(optionnel)</span></label>
+        <input id="unk-desc" name="desc" placeholder="ex: Chaussures, vêtements, accessoires..." class="input-ui w-full px-3.5 py-3 rounded-xl transition" />
       </div>
       <div>
         <div class="flex items-center justify-between mb-1.5">
@@ -4303,7 +4312,7 @@ function submitUnknown(e, code) {
     ownerName: fd.get('name'),
     whatsapp: fd.get('wa'),
     hasAccount: false,
-    description: chosenMode !== 'Non précisé' ? `Colis identifié · ${chosenMode}` : 'Colis identifié à réception',
+    description: String(fd.get('desc') || '').trim() || (chosenMode !== 'Non précisé' ? `Colis identifié · ${chosenMode}` : 'Colis identifié à réception'),
     origin: 'Guangzhou, Chine',
     destination: fd.get('city') + ', RDC',
     mode: chosenMode,
