@@ -1438,9 +1438,12 @@ function renderAuthScreen() {
 
         <!-- CENTER: Question + Role Cards -->
         <div class="relative w-full my-auto pb-2">
-          <h1 class="relative font-display text-[36px] font-extrabold tracking-tight text-[#0f2532] text-center mb-7">
-            Qui es-tu <span class="text-[#ee813c]">?</span>
-          </h1>
+          <div class="relative text-center mb-7 space-y-1">
+            <p class="text-[15px] font-bold text-[#ee813c]">Bonjour, bienvenue !</p>
+            <h1 class="font-display text-[32px] font-extrabold tracking-tight text-[#0f2532] leading-tight">
+              Qui es-tu <span class="text-[#ee813c]">?</span>
+            </h1>
+          </div>
 
           <div class="relative w-full space-y-3.5">
             <button onclick="startRoleOnboarding('client')" class="w-full text-left p-4.5 p-4 rounded-[1.75rem] bg-white border border-slate-200/70 text-[#0f2532] shadow-[0_12px_32px_-12px_rgba(15,37,50,0.14)] hover:-translate-y-0.5 hover:border-[#ee813c]/40 active:scale-[0.98] transition-all flex items-center gap-4 group">
@@ -5000,65 +5003,216 @@ function renderAgencyStatsTab(ag) {
   const res = state.reservations || [];
   const clients = getAgencyClientsList();
   const totalWeight = parcels.reduce((s, p) => s + Number(p.weight || 0), 0);
-  const stages = [
-    { label: 'Reçu en Chine', count: parcels.filter(p => p.status === "Reçu à l'entrepôt en Chine").length },
-    { label: 'Chargé expédition', count: parcels.filter(p => p.status === 'Chargé pour expédition').length },
-    { label: 'Prêt retrait', count: parcels.filter(p => p.status === 'Prêt pour retrait').length },
-    { label: 'Livré', count: parcels.filter(p => p.status === 'Livré').length }
+
+  const countChina = parcels.filter(p => p.status === "Reçu à l'entrepôt en Chine").length;
+  const countShipped = parcels.filter(p => p.status === 'Chargé pour expédition').length;
+  const countReady = parcels.filter(p => p.status === 'Prêt pour retrait').length;
+  const countDelivered = parcels.filter(p => p.status === 'Livré').length;
+  const pendingRes = res.filter(r => r.status === 'En attente').length;
+  const activeCount = Math.max(0, parcels.length - countDelivered);
+  const deliveryRate = parcels.length ? Math.round((countDelivered / parcels.length) * 100) : 0;
+
+  // Vertical pill bar chart data
+  const barSeries = [
+    { label: 'Chine', count: countChina, color: '#ee813c' },
+    { label: 'Chargés', count: countShipped, color: '#0ea5e9' },
+    { label: 'Retrait', count: countReady, color: '#10b981' },
+    { label: 'Livrés', count: countDelivered, color: '#0f2532' },
+    { label: 'Résa.', count: pendingRes, color: brand || '#6366f1' }
   ];
-  const maxStage = Math.max(1, ...stages.map(s => s.count));
-  const deliveryRate = parcels.length ? Math.round((stages[3].count / parcels.length) * 100) : 0;
+  const maxBar = Math.max(1, ...barSeries.map(b => b.count));
+
+  // Donut chart data (transport modes)
+  const airNorm = parcels.filter(p => /normal/i.test(String(p.mode || ''))).length;
+  const airExp = parcels.filter(p => /express/i.test(String(p.mode || ''))).length;
+  const seaCnt = parcels.filter(p => /maritime|bateau|mer|sea/i.test(String(p.mode || ''))).length;
+  const airOther = parcels.filter(p => /aérien|aerien|air/i.test(String(p.mode || '')) && !/normal|express/i.test(String(p.mode || ''))).length;
+  const otherCnt = Math.max(0, parcels.length - (airNorm + airExp + seaCnt + airOther));
+
+  const modeSlices = [
+    { label: 'Aérien normal', count: airNorm + airOther, color: '#0ea5e9' },
+    { label: 'Aérien express', count: airExp, color: '#ee813c' },
+    { label: 'Maritime', count: seaCnt, color: '#0f2532' },
+    ...(otherCnt > 0 ? [{ label: 'Non précisé', count: otherCnt, color: '#94a3b8' }] : [])
+  ];
+  const donutTotal = parcels.length || 0;
+  const radius = 38;
+  const circ = 2 * Math.PI * radius;
+  let offset = 0;
+  const donutSegs = donutTotal > 0
+    ? modeSlices.filter(s => s.count > 0).map(s => {
+        const frac = s.count / donutTotal;
+        const dash = frac * circ;
+        const seg = `<circle cx="50" cy="50" r="${radius}" fill="none" stroke="${s.color}" stroke-width="13" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" stroke-linecap="butt" />`;
+        offset += dash;
+        return seg;
+      }).join('')
+    : `<circle cx="50" cy="50" r="${radius}" fill="none" stroke="#e2e8f0" stroke-width="13" />`;
 
   return `
-    <div class="space-y-3.5 text-xs">
-      <div class="grid grid-cols-2 gap-2.5">
-        <div class="card-ui rounded-2xl p-3.5">
-          <div class="text-[10px] font-bold uppercase text-slate-400">Colis totaux</div>
-          <div class="font-display text-2xl font-extrabold mt-0.5" style="color:${brand};">${parcels.length}</div>
+    <div class="space-y-4 text-xs pb-2">
+      <!-- Header row -->
+      <div class="flex items-center justify-between px-0.5">
+        <div>
+          <h3 class="font-display text-lg font-extrabold text-[#0f2532] leading-tight">Analytique</h3>
+          <p class="text-[11px] text-slate-500 mt-0.5">Vue claire de votre activité en un coup d'oeil</p>
         </div>
-        <div class="card-ui rounded-2xl p-3.5">
-          <div class="text-[10px] font-bold uppercase text-slate-400">Clients uniques</div>
-          <div class="font-display text-2xl font-extrabold text-[#0f2532] mt-0.5">${clients.length}</div>
+        <button type="button" onclick="exportAgencyStatsCsv()" class="px-3 py-1.5 rounded-full bg-white border border-slate-200/80 text-[#0f2532] text-[11px] font-bold flex items-center gap-1.5 shadow-sm active:scale-95 transition">
+          <i data-lucide="share" class="w-3.5 h-3.5 text-[#ee813c]"></i>
+          <span>Export</span>
+        </button>
+      </div>
+
+      <!-- Top 2 hero KPI cards (Reference #1 style) -->
+      <div class="grid grid-cols-2 gap-3">
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100/90 space-y-2">
+          <div class="flex items-center justify-between text-[11px] font-bold text-slate-500">
+            <span>Colis gérés</span>
+            <i data-lucide="package" class="w-3.5 h-3.5 text-slate-300"></i>
+          </div>
+          <div class="flex items-end gap-2 flex-wrap">
+            <span class="font-display text-[28px] font-extrabold text-[#0f2532] leading-none">${parcels.length}</span>
+            <span class="px-2 py-0.5 rounded-full bg-orange-50 text-[#ee813c] text-[10px] font-bold leading-tight">${activeCount} actif${activeCount > 1 ? 's' : ''}</span>
+          </div>
+          <div class="text-[10.5px] font-medium text-slate-400">${clients.length} client${clients.length > 1 ? 's' : ''} · ${totalWeight.toFixed(1)} kg</div>
         </div>
-        <div class="card-ui rounded-2xl p-3.5">
-          <div class="text-[10px] font-bold uppercase text-slate-400">Poids cumulé</div>
-          <div class="font-display text-xl font-extrabold text-[#0f2532] mt-0.5">${totalWeight.toFixed(1)} kg</div>
-        </div>
-        <div class="card-ui rounded-2xl p-3.5">
-          <div class="text-[10px] font-bold uppercase text-slate-400">Taux livrés</div>
-          <div class="font-display text-xl font-extrabold text-emerald-600 mt-0.5">${deliveryRate}%</div>
+
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100/90 space-y-2">
+          <div class="flex items-center justify-between text-[11px] font-bold text-slate-500">
+            <span>Taux livrés</span>
+            <i data-lucide="check-circle-2" class="w-3.5 h-3.5 text-slate-300"></i>
+          </div>
+          <div class="flex items-end gap-2 flex-wrap">
+            <span class="font-display text-[28px] font-extrabold text-[#0f2532] leading-none">${deliveryRate}%</span>
+            <span class="px-2 py-0.5 rounded-full ${countDelivered > 0 ? 'bg-emerald-50 text-emerald-600' : 'bg-slate-100 text-slate-500'} text-[10px] font-bold leading-tight">${countDelivered} livré${countDelivered > 1 ? 's' : ''}</span>
+          </div>
+          <div class="text-[10.5px] font-medium text-slate-400">${countReady} prêt${countReady > 1 ? 's' : ''} retrait</div>
         </div>
       </div>
 
-      <div class="card-ui rounded-2xl p-4 space-y-3">
-        <div class="font-display font-bold text-sm text-[#0f2532]">Répartition des colis par étape</div>
-        ${stages.map(s => `
-          <div class="space-y-1">
-            <div class="flex items-center justify-between text-[11px]">
-              <span class="font-semibold text-slate-600">${s.label}</span>
-              <span class="font-extrabold text-[#0f2532]">${s.count}</span>
-            </div>
-            <div class="h-2.5 w-full rounded-full bg-[#F1F1F1] overflow-hidden">
-              <div class="h-full rounded-full transition-all" style="width:${Math.round((s.count / maxStage) * 100)}%; background:${brand};"></div>
+      <!-- Vertical rounded pill bar chart (Reference #1 & #2 style) -->
+      <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100/90 space-y-3">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="font-display font-extrabold text-sm text-[#0f2532]">Activité par étape</div>
+            <div class="text-[10.5px] text-slate-400 mt-0.5">Nombre de colis à chaque phase</div>
+          </div>
+          <span class="px-2.5 py-1 rounded-full bg-[#F1F1F1] text-[#0f2532] text-[10px] font-bold">${parcels.length + pendingRes} total</span>
+        </div>
+
+        <div class="relative pt-3 pb-1">
+          <!-- Subtle horizontal baseline grid -->
+          <div class="absolute inset-x-0 top-3 bottom-7 flex flex-col justify-between pointer-events-none">
+            <div class="border-b border-dashed border-slate-100"></div>
+            <div class="border-b border-dashed border-slate-100"></div>
+            <div class="border-b border-slate-200/80"></div>
+          </div>
+
+          <div class="relative grid grid-cols-5 gap-2 items-end h-[138px]">
+            ${barSeries.map(b => {
+              const pct = b.count > 0 ? Math.max(16, Math.round((b.count / maxBar) * 100)) : 8;
+              return `
+                <div class="flex flex-col items-center justify-end h-full gap-1.5">
+                  <span class="text-[11px] font-extrabold ${b.count > 0 ? 'text-[#0f2532]' : 'text-slate-300'}">${b.count}</span>
+                  <div class="w-full flex items-end justify-center flex-1">
+                    <div class="w-7 rounded-t-xl rounded-b-lg transition-all duration-500" style="height:${pct}%; background:${b.count > 0 ? b.color : '#e2e8f0'};"></div>
+                  </div>
+                  <span class="text-[10px] font-semibold text-slate-500 leading-none pt-1">${b.label}</span>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </div>
+
+      <!-- Donut chart card (Reference #1 & #2 style) -->
+      <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100/90 space-y-3">
+        <div class="flex items-center justify-between">
+          <div>
+            <div class="font-display font-extrabold text-sm text-[#0f2532]">Modes de transport</div>
+            <div class="text-[10.5px] text-slate-400 mt-0.5">Répartition de vos expéditions</div>
+          </div>
+          <span class="text-[10.5px] font-bold text-[#ee813c]">${donutTotal} colis</span>
+        </div>
+
+        <div class="flex items-center gap-4 pt-1">
+          <div class="relative w-[112px] h-[112px] shrink-0">
+            <svg viewBox="0 0 100 100" class="w-full h-full -rotate-90">
+              ${donutSegs}
+            </svg>
+            <div class="absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span class="font-display text-lg font-extrabold text-[#0f2532] leading-none">${donutTotal}</span>
+              <span class="text-[9.5px] font-semibold text-slate-400 mt-0.5">colis</span>
             </div>
           </div>
-        `).join('')}
+
+          <div class="flex-1 space-y-2.5 min-w-0">
+            ${modeSlices.map(s => {
+              const pct = donutTotal > 0 ? Math.round((s.count / donutTotal) * 100) : 0;
+              return `
+                <div class="flex items-center justify-between gap-2 text-[11px]">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${s.color};"></span>
+                    <span class="font-semibold text-slate-600 truncate">${s.label}</span>
+                  </div>
+                  <div class="shrink-0 font-extrabold text-[#0f2532]">${pct}% <span class="text-[10px] font-medium text-slate-400">(${s.count})</span></div>
+                </div>`;
+            }).join('')}
+          </div>
+        </div>
       </div>
 
-      <div class="card-ui rounded-2xl p-4 space-y-2.5">
-        <div class="font-display font-bold text-sm text-[#0f2532]">Exports Excel & rapports</div>
-        <p class="text-[11px] text-slate-500">Téléchargez vos données au format CSV compatible Microsoft Excel.</p>
-        <div class="grid grid-cols-1 gap-2 pt-1">
-          <button type="button" onclick="exportAgencyStatsCsv()" class="w-full py-3 rounded-xl text-white font-bold flex items-center justify-center gap-2 shadow-sm" style="background:${brand};">
-            <i data-lucide="bar-chart-3" class="w-4 h-4"></i> Télécharger les statistiques (.csv)
-          </button>
-          <button type="button" onclick="exportAgencyClientsCsv()" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center justify-center gap-2">
-            <i data-lucide="users" class="w-4 h-4"></i> Exporter la liste des clients (Excel)
-          </button>
-          <button type="button" onclick="exportAgencyParcelsCsv()" class="w-full py-3 rounded-xl border border-slate-200 bg-white text-[#0f2532] font-bold flex items-center justify-center gap-2 hover:bg-slate-50">
-            <i data-lucide="package" class="w-4 h-4 text-[#ee813c]"></i> Exporter tous les colis (Excel)
-          </button>
+      <!-- Compact metrics strip -->
+      <div class="grid grid-cols-3 gap-2.5">
+        <div class="bg-white rounded-2xl py-3 px-2 text-center shadow-sm border border-slate-100/90">
+          <div class="font-display text-lg font-extrabold text-[#0f2532] leading-none">${clients.length}</div>
+          <div class="text-[10px] font-semibold text-slate-400 mt-1">Clients</div>
         </div>
+        <div class="bg-white rounded-2xl py-3 px-2 text-center shadow-sm border border-slate-100/90">
+          <div class="font-display text-lg font-extrabold text-[#ee813c] leading-none">${pendingRes}</div>
+          <div class="text-[10px] font-semibold text-slate-400 mt-1">Résa. attente</div>
+        </div>
+        <div class="bg-white rounded-2xl py-3 px-2 text-center shadow-sm border border-slate-100/90">
+          <div class="font-display text-lg font-extrabold text-emerald-600 leading-none">${totalWeight.toFixed(0)}</div>
+          <div class="text-[10px] font-semibold text-slate-400 mt-1">Total kg</div>
+        </div>
+      </div>
+
+      <!-- Modern export rows -->
+      <div class="bg-white rounded-3xl p-3.5 shadow-sm border border-slate-100/90 space-y-1.5">
+        <div class="px-1 pb-1 font-display font-extrabold text-xs text-slate-500 uppercase tracking-wider">Rapports Excel (.csv)</div>
+
+        <button type="button" onclick="exportAgencyStatsCsv()" class="w-full p-2.5 rounded-2xl hover:bg-slate-50 active:scale-[0.99] transition flex items-center gap-3 text-left">
+          <div class="w-10 h-10 rounded-2xl flex items-center justify-center text-white shrink-0 shadow-sm" style="background:${brand};">
+            <i data-lucide="bar-chart-3" class="w-4 h-4"></i>
+          </div>
+          <div class="flex-1 min-w-0">
+            <div class="font-display font-bold text-xs text-[#0f2532]">Statistiques complètes</div>
+            <div class="text-[10.5px] text-slate-400">Résumé par étape et volume</div>
+          </div>
+          <i data-lucide="download" class="w-4 h-4 text-slate-400 shrink-0"></i>
+        </button>
+
+        <button type="button" onclick="exportAgencyClientsCsv()" class="w-full p-2.5 rounded-2xl hover:bg-slate-50 active:scale-[0.99] transition flex items-center gap-3 text-left">
+          <div class="w-10 h-10 rounded-2xl bg-emerald-500 flex items-center justify-center text-white shrink-0 shadow-sm">
+            <i data-lucide="users" class="w-4 h-4"></i>
+          </div>
+          <div class="flex-1 min-w-0">
+            <div class="font-display font-bold text-xs text-[#0f2532]">Base clients Excel</div>
+            <div class="text-[10.5px] text-slate-400">${clients.length} client(s) unique(s)</div>
+          </div>
+          <i data-lucide="download" class="w-4 h-4 text-slate-400 shrink-0"></i>
+        </button>
+
+        <button type="button" onclick="exportAgencyParcelsCsv()" class="w-full p-2.5 rounded-2xl hover:bg-slate-50 active:scale-[0.99] transition flex items-center gap-3 text-left">
+          <div class="w-10 h-10 rounded-2xl bg-[#ee813c] flex items-center justify-center text-white shrink-0 shadow-sm">
+            <i data-lucide="package" class="w-4 h-4"></i>
+          </div>
+          <div class="flex-1 min-w-0">
+            <div class="font-display font-bold text-xs text-[#0f2532]">Tous les colis Excel</div>
+            <div class="text-[10.5px] text-slate-400">${parcels.length} colis enregistré(s)</div>
+          </div>
+          <i data-lucide="download" class="w-4 h-4 text-slate-400 shrink-0"></i>
+        </button>
       </div>
     </div>`;
 }
