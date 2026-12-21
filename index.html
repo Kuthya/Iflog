@@ -1397,7 +1397,7 @@ function renderAuthScreen() {
   el.classList.remove('hidden');
   el.classList.add('flex');
 
-  // STEP 1: Minimalist LIGHT "Qui es-tu ?" + Cargo Plane above + Friendly Courier waving below
+  // STEP 1: Minimalist LIGHT "Bonjour, qui es-tu ?" + Cargo Plane above + Friendly Courier waving below
   if (state.authStep === 'choose') {
     el.innerHTML = `
       <div class="relative flex-1 flex flex-col justify-between pt-4 pb-0 px-1 overflow-hidden">
@@ -4202,7 +4202,7 @@ async function startLiveShippingMarkScan() {
 
   try {
     smLiveStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 720 }, height: { ideal: 1280 } },
       audio: false
     });
     video.srcObject = smLiveStream;
@@ -4365,16 +4365,16 @@ function openUnknownForm(code) {
           </label>
         </div>
 
-        <div id="sm-live-box" class="hidden relative rounded-2xl overflow-hidden bg-black border-2 border-[#ee813c]/70 shadow-lg">
-          <video id="sm-live-video" playsinline muted autoplay class="w-full h-48 object-cover"></video>
+        <div id="sm-live-box" class="hidden relative rounded-3xl overflow-hidden bg-black border-2 border-[#ee813c]/70 shadow-xl">
+          <video id="sm-live-video" playsinline muted autoplay class="w-full h-[58vh] min-h-[340px] max-h-[460px] object-cover"></video>
           <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div class="w-[82%] h-[66%] rounded-xl border-2 border-white/85 relative shadow-[0_0_0_999px_rgba(15,37,50,0.45)]">
-              <div class="absolute left-2 right-2 h-0.5 bg-[#ee813c] shadow-[0_0_10px_#ee813c] animate-pulse top-1/2 -translate-y-1/2"></div>
+            <div class="w-[86%] h-[82%] rounded-2xl border-2 border-white/90 relative shadow-[0_0_0_999px_rgba(15,37,50,0.42)]">
+              <div class="absolute left-3 right-3 h-0.5 bg-[#ee813c] shadow-[0_0_12px_#ee813c] animate-pulse top-1/2 -translate-y-1/2"></div>
             </div>
           </div>
-          <div class="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-2">
-            <span id="sm-live-hint" class="px-2.5 py-1 rounded-full bg-[#0f2532]/85 text-white text-[10px] font-bold backdrop-blur-sm">Visez le shipping mark...</span>
-            <button type="button" onclick="stopShippingMarkCamera()" class="px-2.5 py-1 rounded-full bg-rose-600 text-white text-[10px] font-bold shadow">Arrêter</button>
+          <div class="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
+            <span id="sm-live-hint" class="px-3 py-1.5 rounded-full bg-[#0f2532]/85 text-white text-[11px] font-bold backdrop-blur-sm">Visez tout le shipping mark...</span>
+            <button type="button" onclick="stopShippingMarkCamera()" class="px-3 py-1.5 rounded-full bg-rose-600 text-white text-[11px] font-bold shadow">Arrêter</button>
           </div>
         </div>
 
