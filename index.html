@@ -451,11 +451,35 @@ async function supaUpsertParcel(parcel) {
       reviewed: !!parcel.reviewed
     };
     if (isValidUuid(parcel.clientId)) payload.client_id = parcel.clientId;
-    const { data, error } = await supabaseClient.from('parcels').upsert(payload, { onConflict: 'tracking_number' }).select().single();
-    if (error) { console.error('supaUpsertParcel:', error); return { ok: false, error: error.message }; }
-    parcel.dbId = data.id;
+    let res;
+    if (isValidUuid(parcel.dbId)) {
+      const updatePayload = {
+        status: payload.status,
+        history: payload.history,
+        incidents: payload.incidents,
+        reviewed: payload.reviewed,
+        mode: payload.mode,
+        description: payload.description,
+        weight: payload.weight,
+        destination: payload.destination,
+        owner_name: payload.owner_name,
+        whatsapp: payload.whatsapp,
+        agency_name: payload.agency_name
+      };
+      if (isValidUuid(parcel.clientId)) updatePayload.client_id = parcel.clientId;
+      res = await supabaseClient.from('parcels').update(updatePayload).eq('id', parcel.dbId).select().single();
+      if (res.error) {
+        console.warn('supaUpsertParcel update fallback to upsert:', res.error.message);
+        res = await supabaseClient.from('parcels').upsert(payload, { onConflict: 'tracking_number' }).select().single();
+      }
+    } else {
+      res = await supabaseClient.from('parcels').upsert(payload, { onConflict: 'tracking_number' }).select().single();
+    }
+    if (res.error) { console.error('supaUpsertParcel:', res.error); return { ok: false, error: res.error.message }; }
+    parcel.dbId = res.data.id;
     parcel.agencyId = agId;
-    return { ok: true, data };
+    if (res.data.client_id) parcel.clientId = res.data.client_id;
+    return { ok: true, data: res.data };
   } catch (err) {
     console.error('supaUpsertParcel:', err);
     return { ok: false, error: err.message || 'Erreur réseau' };
@@ -1824,6 +1848,7 @@ async function loadLiveSupabaseData() {
         agencyName: p.agency_name || 'Agence',
         ownerName: p.owner_name,
         whatsapp: p.whatsapp,
+        clientId: p.client_id || null,
         hasAccount: !!p.client_id,
         description: p.description || '',
         origin: 'Guangzhou, Chine',
@@ -2275,6 +2300,9 @@ function setTab(tab) {
   if (tab !== 'scanner') stopCamera();
   state.tab = tab;
   saveState(); renderAll();
+  if (state.session && !state.session.isGuest && supabaseReady && supabaseClient && (tab === 'home' || tab === 'my_parcels' || tab === 'parcels' || tab === 'reservations')) {
+    loadLiveSupabaseData();
+  }
 }
 
 // ---------- RENDER SHELL ----------
@@ -2758,30 +2786,44 @@ function openParcelSheet(tracking) {
 }
 
 function updateParcelStatusFromSheet(tracking) {
-  setTimeout(() => {
-    const updated = state.parcels.find(x => x.tracking === tracking);
-    if (updated) {
-      pushNotification({
-        role: 'client',
-        title: `Colis ${tracking} mis à jour`,
-        body: `Nouveau statut : ${updated.status}. Touchez pour voir le mouvement.`,
-        icon: 'truck',
-        tone: updated.status === 'Prêt pour retrait' || updated.status === 'Livré' ? 'emerald' : 'orange',
-        action: { type: 'parcel', tracking }
-      });
-    }
-  }, 60);
+  if (!requireAuth('mettre à jour le statut d\'un colis', 'forwarder')) return;
   const sel = document.getElementById('fwd-status-select');
   if (!sel) return;
   const newStatus = sel.value;
   const p = state.parcels.find(x => x.tracking === tracking);
   if (!p || p.status === newStatus) return;
   p.status = newStatus;
+  if (!Array.isArray(p.history)) p.history = [];
   p.history.push({ step: newStatus, time: `Aujourd'hui · ${nowShort()}` });
   saveState();
   closeSheet();
   toast(`${tracking} → ${newStatus}`, 'success');
   renderAll();
+  supaUpsertParcel(p).then(r => {
+    if (!r || !r.ok) {
+      toast('Erreur synchro serveur : ' + ((r && r.error) || 'inconnue'), 'error');
+    } else {
+      saveState();
+      if (p.clientId) {
+        supaInsertNotification({
+          userId: p.clientId,
+          role: 'client',
+          title: `Colis ${p.tracking} mis à jour`,
+          body: `${getAgencyName(p)} : nouveau statut "${newStatus}".`,
+          actionType: 'parcel',
+          actionTarget: p.tracking
+        });
+      }
+    }
+  });
+  pushNotification({
+    role: 'client',
+    title: `Colis ${tracking} mis à jour`,
+    body: `Nouveau statut : ${newStatus}. Touchez pour voir le mouvement.`,
+    icon: 'truck',
+    tone: newStatus === 'Prêt pour retrait' || newStatus === 'Livré' ? 'emerald' : 'orange',
+    action: { type: 'parcel', tracking }
+  });
   openWaSheet(p, newStatus);
 }
 
