@@ -626,15 +626,44 @@ async function supaToggleFavorite(agencyId, add) {
   } catch (err) { console.error('supaToggleFavorite:', err); }
 }
 
-async function supaInsertReview(agencyId, parcelDbId, rating, comment) {
-  if (!supabaseReady || !supabaseClient || !isValidUuid(agencyId)) return;
+async function supaUploadReviewMedia(file) {
+  if (!supabaseReady || !supabaseClient || !file) return { url: null, type: null };
   try {
     const { data: { user } } = await supabaseClient.auth.getUser();
-    if (!user) return;
+    const ext = ((file.name || '').split('.').pop() || (file.type && file.type.startsWith('video/') ? 'mp4' : 'jpg')).toLowerCase().replace(/[^a-z0-9]/g, '');
+    const filePath = `reviews/${user ? user.id : 'client'}-${Date.now()}.${ext || 'jpg'}`;
+    const { error } = await supabaseClient.storage.from('avatars').upload(filePath, file, { upsert: true, contentType: file.type || undefined });
+    if (error) { console.warn('supaUploadReviewMedia:', error); return { url: null, type: null }; }
+    const { data } = supabaseClient.storage.from('avatars').getPublicUrl(filePath);
+    const mType = (file.type && file.type.startsWith('video/')) ? 'video' : 'image';
+    return { url: data && data.publicUrl ? data.publicUrl : null, type: mType };
+  } catch (err) {
+    console.warn('supaUploadReviewMedia:', err);
+    return { url: null, type: null };
+  }
+}
+
+async function supaInsertReview(agencyId, parcelDbId, rating, comment, mediaUrl = null, mediaType = null) {
+  if (!supabaseReady || !supabaseClient || !isValidUuid(agencyId)) return { ok: false, error: 'Non connecté à Supabase' };
+  try {
+    const { data: { user } } = await supabaseClient.auth.getUser();
+    if (!user) return { ok: false, error: 'Non connecté' };
     const payload = { agency_id: agencyId, client_id: user.id, rating: Number(rating), comment: comment || '' };
     if (isValidUuid(parcelDbId)) payload.parcel_id = parcelDbId;
-    await supabaseClient.from('reviews').insert(payload);
-  } catch (err) { console.error('supaInsertReview:', err); }
+    if (mediaUrl) { payload.media_url = mediaUrl; payload.media_type = mediaType || 'image'; }
+    let { error } = await supabaseClient.from('reviews').insert(payload);
+    if (error && mediaUrl) {
+      delete payload.media_url;
+      delete payload.media_type;
+      const retry = await supabaseClient.from('reviews').insert(payload);
+      error = retry.error;
+    }
+    if (error) { console.error('supaInsertReview:', error); return { ok: false, error: error.message }; }
+    return { ok: true };
+  } catch (err) {
+    console.error('supaInsertReview:', err);
+    return { ok: false, error: err.message || 'Erreur réseau' };
+  }
 }
 
 async function supaUploadAvatarFile(file) {
@@ -768,6 +797,13 @@ function esc(v) {
 function nowShort() {
   const d = new Date();
   return `${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
+}
+function formatNowDateTime() {
+  const d = new Date();
+  const dd = String(d.getDate()).padStart(2,'0');
+  const mm = String(d.getMonth() + 1).padStart(2,'0');
+  const yyyy = d.getFullYear();
+  return `${dd}/${mm}/${yyyy} · ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`;
 }
 function initials(name) {
   return String(name || 'IF').trim().split(/\s+/).slice(0,2).map(w => w[0]?.toUpperCase() || '').join('') || 'IF';
@@ -1786,7 +1822,10 @@ async function loadLiveSupabaseData() {
         reviewsList: aRevs.map(r => ({
           author: 'Client vérifié',
           rating: r.rating || 5,
+          text: r.comment || '',
           comment: r.comment || '',
+          mediaUrl: r.media_url || null,
+          mediaType: r.media_type || null,
           date: (r.created_at || '').slice(0, 10)
         }))
       };
@@ -2760,8 +2799,12 @@ function openParcelSheet(tracking) {
       })() : ''}
 
       ${state.session.role === 'client' && p.status === 'Prêt pour retrait' ? `
-        <button onclick="confirmDelivery('${esc(p.tracking)}')" class="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2">
+        <button onclick="confirmDelivery('${esc(p.tracking)}')" class="w-full py-3.5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20">
           <i data-lucide="check-circle-2" class="w-4 h-4"></i> Confirmer la réception
+        </button>` : ''}
+      ${state.session.role === 'client' && p.status === 'Livré' && !p.reviewed ? `
+        <button onclick="closeSheet(); openReviewSheet('${esc(p.tracking)}')" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-sm flex items-center justify-center gap-2 shadow-lg shadow-[#ee813c]/25">
+          <i data-lucide="star" class="w-4 h-4"></i> Laisser un avis à mon transitaire
         </button>` : ''}
       ${state.session.role === 'forwarder' ? `
         <div class="pt-3 border-t border-slate-100 dark:border-white/10 space-y-2.5">
@@ -2872,10 +2915,21 @@ async function confirmDelivery(tracking) {
   const p = state.parcels.find(x => x.tracking === tracking);
   if (!p) return;
   p.status = 'Livré';
-  p.history.push({ step: 'Livré', time: `Aujourd'hui · ${nowShort()}` });
+  if (!Array.isArray(p.history)) p.history = [];
+  if (!p.history.some(h => h.step === 'Livré')) {
+    p.history.push({ step: 'Livré', time: formatNowDateTime() });
+  }
   saveState();
-  await supaUpsertParcel(p);
-  closeSheet(); toast('Réception confirmée !', 'success'); renderAll();
+  const res = await supaUpsertParcel(p);
+  if (!res || !res.ok) {
+    toast('Réception enregistrée localement. Exécutez la mise à jour SQL pour la sauvegarde définitive.', 'warning');
+  } else {
+    saveState();
+    toast('Réception confirmée et archivée !', 'success');
+  }
+  closeSheet();
+  renderAll();
+  setTimeout(() => openReviewSheet(tracking), 260);
 }
 
 function renderClientMarketplace() {
@@ -3193,7 +3247,10 @@ function openAgencySheet(agencyId) {
               </div>
               <span class="text-amber-500 text-[10px] font-bold">${'★'.repeat(rv.rating)}</span>
             </div>
-            <p class="text-[11px] text-slate-600 dark:text-slate-300 leading-snug pt-0.5">${esc(rv.text)}</p>
+            ${(rv.text || rv.comment) ? `<p class="text-[11px] text-slate-600 leading-snug pt-0.5">${esc(rv.text || rv.comment)}</p>` : ''}
+            ${rv.mediaUrl ? (rv.mediaType === 'video'
+              ? `<video src="${esc(rv.mediaUrl)}" controls playsinline class="w-full max-h-48 rounded-xl mt-2 bg-black"></video>`
+              : `<img src="${esc(rv.mediaUrl)}" alt="Colis reçu" class="w-full max-h-48 object-cover rounded-xl mt-2 border border-slate-100" />`) : ''}
             <div class="text-[9px] text-slate-400">${esc(rv.date)}</div>
           </div>
         `).join('') : `<p class="text-[11px] text-slate-400">Aucun avis publié pour l'instant.</p>`}
@@ -3755,55 +3812,187 @@ function saveClientProfile(e) {
   renderAll();
 }
 
+let selectedReviewRating = 5;
+let selectedReviewMediaFile = null;
+let selectedReviewMediaPreviewUrl = null;
+
+const REVIEW_LABELS = {
+  1: 'Décevant',
+  2: 'Moyen',
+  3: 'Correct',
+  4: 'Très bien',
+  5: 'Excellent !'
+};
+
+function setReviewStars(n) {
+  selectedReviewRating = Math.max(1, Math.min(5, Number(n) || 5));
+  const hidden = document.getElementById('rev-rating-val');
+  if (hidden) hidden.value = String(selectedReviewRating);
+  const label = document.getElementById('rev-rating-label');
+  if (label) label.textContent = REVIEW_LABELS[selectedReviewRating] || '';
+  document.querySelectorAll('.rev-star-btn').forEach(btn => {
+    const val = Number(btn.getAttribute('data-star'));
+    if (val <= selectedReviewRating) {
+      btn.classList.add('text-amber-400', 'scale-110');
+      btn.classList.remove('text-slate-200');
+    } else {
+      btn.classList.remove('text-amber-400', 'scale-110');
+      btn.classList.add('text-slate-200');
+    }
+  });
+}
+
+function appendReviewTag(tag) {
+  const ta = document.getElementById('rev-comment-input');
+  if (!ta) return;
+  const cur = ta.value.trim();
+  if (cur.toLowerCase().includes(tag.toLowerCase())) return;
+  ta.value = cur ? `${cur}, ${tag}` : tag;
+  ta.focus();
+}
+
+function handleReviewMediaSelect(input) {
+  const file = input && input.files && input.files[0];
+  if (!file) return;
+  if (selectedReviewMediaPreviewUrl) {
+    try { URL.revokeObjectURL(selectedReviewMediaPreviewUrl); } catch (e) {}
+  }
+  selectedReviewMediaFile = file;
+  selectedReviewMediaPreviewUrl = URL.createObjectURL(file);
+  const box = document.getElementById('rev-media-preview');
+  if (!box) return;
+  const isVideo = file.type && file.type.startsWith('video/');
+  box.classList.remove('hidden');
+  box.innerHTML = `
+    <div class="relative rounded-2xl overflow-hidden border border-slate-200 bg-black">
+      ${isVideo
+        ? `<video src="${selectedReviewMediaPreviewUrl}" controls playsinline class="w-full max-h-44"></video>`
+        : `<img src="${selectedReviewMediaPreviewUrl}" alt="Aperçu colis" class="w-full max-h-44 object-cover" />`}
+      <button type="button" onclick="clearReviewMedia()" class="absolute top-2 right-2 w-7 h-7 rounded-full bg-[#0f2532]/85 text-white flex items-center justify-center shadow" aria-label="Retirer">
+        <i data-lucide="x" class="w-3.5 h-3.5"></i>
+      </button>
+    </div>`;
+  if (window.lucide) lucide.createIcons();
+}
+
+function clearReviewMedia() {
+  if (selectedReviewMediaPreviewUrl) {
+    try { URL.revokeObjectURL(selectedReviewMediaPreviewUrl); } catch (e) {}
+  }
+  selectedReviewMediaFile = null;
+  selectedReviewMediaPreviewUrl = null;
+  const box = document.getElementById('rev-media-preview');
+  if (box) { box.classList.add('hidden'); box.innerHTML = ''; }
+}
+
 function openReviewSheet(tracking) {
   const p = (state.parcels || []).find(x => x.tracking === tracking);
   if (!p) return;
-  openSheet(`Évaluer · ${tracking}`, `
-    <form onsubmit="submitClientReview(event, '${esc(tracking)}')" class="space-y-3.5 text-xs">
-      <div class="p-3 rounded-xl surface-muted">
-        <div class="font-mono font-bold">${esc(p.tracking)}</div>
-        <div class="text-slate-500 dark:text-slate-400 mt-0.5">${esc(p.description)}</div>
+  selectedReviewRating = 5;
+  clearReviewMedia();
+  const ag = getAgencyForParcel(p);
+  const agName = (ag && ag.name) || p.agencyName || 'Votre transitaire';
+  const brand = (ag && ag.brandColor) || '#0f2532';
+
+  openSheet('Évaluer la livraison', `
+    <form onsubmit="submitClientReview(event, '${esc(tracking)}')" class="space-y-4 text-xs">
+      <div class="p-3.5 rounded-2xl flex items-center gap-3 bg-emerald-50 border border-emerald-200/80">
+        <div class="w-11 h-11 rounded-2xl text-white font-display font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden shadow-sm" style="background:${esc(brand)}">
+          ${(ag && ag.logoUrl) ? `<img src="${esc(ag.logoUrl)}" alt="${esc(agName)}" class="w-full h-full object-cover" />` : esc(initials(agName))}
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Colis livré avec succès</div>
+          <div class="font-display font-extrabold text-sm text-[#0f2532] truncate">${esc(agName)}</div>
+          <div class="font-mono text-[10.5px] text-slate-500 truncate">${esc(p.tracking)}</div>
+        </div>
       </div>
-      <div>
-        <label class="font-semibold block mb-1">Votre note</label>
-        <select name="rating" class="input-ui w-full px-3 py-2.5 rounded-xl font-bold">
-          <option value="5">★★★★★ : Excellent (5/5)</option>
-          <option value="4">★★★★ : Très bien (4/5)</option>
-          <option value="3">★★★ : Correct (3/5)</option>
-          <option value="2">★★ : Moyen (2/5)</option>
-          <option value="1">★ : Insuffisant (1/5)</option>
-        </select>
+
+      <div class="text-center space-y-2 py-1">
+        <div class="font-display font-bold text-sm text-[#0f2532]">Comment évaluez-vous ce transitaire ?</div>
+        <input type="hidden" id="rev-rating-val" name="rating" value="5" />
+        <div class="flex items-center justify-center gap-2">
+          ${[1, 2, 3, 4, 5].map(n => `
+            <button type="button" data-star="${n}" onclick="setReviewStars(${n})" class="rev-star-btn text-[34px] leading-none text-amber-400 transition-transform active:scale-95" aria-label="${n} étoile(s)">★</button>
+          `).join('')}
+        </div>
+        <div id="rev-rating-label" class="text-[11px] font-extrabold text-[#ee813c]">Excellent !</div>
       </div>
-      <div>
-        <label class="font-semibold block mb-1">Votre commentaire *</label>
-        <textarea name="text" required rows="3" placeholder="Comment s'est passée la livraison ?" class="input-ui w-full px-3 py-2.5 rounded-xl"></textarea>
+
+      <div class="space-y-2">
+        <label class="font-semibold block text-[#0f2532]">Votre commentaire <span class="text-[10px] font-normal text-slate-400">(optionnel)</span></label>
+        <div class="flex flex-wrap gap-1.5">
+          ${['Rapide', 'Bien emballé', 'Bon suivi', "À l'écoute", 'Recommandé'].map(tag => `
+            <button type="button" onclick="appendReviewTag('${tag}')" class="px-2.5 py-1 rounded-full bg-[#F1F1F1] hover:bg-slate-200 text-[#0f2532] text-[10.5px] font-bold transition">${tag}</button>
+          `).join('')}
+        </div>
+        <textarea id="rev-comment-input" name="text" rows="3" placeholder="Partagez votre expérience pour aider les autres clients..." class="input-ui w-full px-3.5 py-2.5 rounded-2xl"></textarea>
       </div>
-      <button type="submit" class="w-full py-3 rounded-xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold">Publier l'évaluation</button>
+
+      <div class="space-y-2">
+        <label class="font-semibold block text-[#0f2532]">Photo ou vidéo du colis reçu <span class="text-[10px] font-normal text-slate-400">(optionnel)</span></label>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="py-2.5 px-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-[#0f2532] font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition">
+            <i data-lucide="camera" class="w-4 h-4 text-[#ee813c]"></i>
+            <span>Prendre photo</span>
+            <input type="file" accept="image/*" capture="environment" class="hidden" onchange="handleReviewMediaSelect(this)" />
+          </label>
+          <label class="py-2.5 px-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 hover:bg-slate-100 text-[#0f2532] font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer transition">
+            <i data-lucide="video" class="w-4 h-4 text-[#ee813c]"></i>
+            <span>Photo / Vidéo</span>
+            <input type="file" accept="image/*,video/*" class="hidden" onchange="handleReviewMediaSelect(this)" />
+          </label>
+        </div>
+        <div id="rev-media-preview" class="hidden"></div>
+      </div>
+
+      <div class="space-y-2 pt-1">
+        <button id="rev-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-sm shadow-lg shadow-[#ee813c]/25 transition">Publier mon avis</button>
+        <button type="button" onclick="clearReviewMedia(); closeSheet();" class="w-full py-2 text-[11px] font-semibold text-slate-400 hover:text-slate-600 transition">Plus tard</button>
+      </div>
     </form>
   `);
 }
 
-function submitClientReview(e, tracking) {
+async function submitClientReview(e, tracking) {
   e.preventDefault();
   if (!requireAuth('publier un avis client', 'client')) return;
+  const btn = document.getElementById('rev-submit-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Publication en cours...'; }
+
   const fd = new FormData(e.target);
   const p = (state.parcels || []).find(x => x.tracking === tracking);
   if (!p) return;
+  const rating = Number(fd.get('rating') || selectedReviewRating || 5);
+  const comment = String(fd.get('text') || '').trim();
+
+  let mediaUrl = null;
+  let mediaType = null;
+  if (selectedReviewMediaFile) {
+    const up = await supaUploadReviewMedia(selectedReviewMediaFile);
+    mediaUrl = up.url;
+    mediaType = up.type;
+  }
+
   p.reviewed = true;
-  const ag = (state.agencies || []).find(a => a.id === (p.agencyId || 'ag-1')) || state.agencies[0];
+  const ag = getAgencyForParcel(p) || (state.agencies || [])[0];
   if (ag) {
     if (!ag.reviewsList) ag.reviewsList = [];
     ag.reviewsList.unshift({
-      author: state.session.name,
-      rating: Number(fd.get('rating')),
-      date: "Aujourd'hui",
-      text: String(fd.get('text')).trim()
+      author: state.session.name || 'Client vérifié',
+      rating,
+      date: formatNowDateTime(),
+      text: comment,
+      comment,
+      mediaUrl,
+      mediaType
     });
     ag.reviews = (ag.reviews || 0) + 1;
   }
+
   saveState();
-  supaUpsertParcel(p);
-  if (ag) supaInsertReview(ag.id, p.dbId, Number(fd.get('rating')), String(fd.get('text')).trim());
+  await supaUpsertParcel(p);
+  if (ag) await supaInsertReview(ag.id, p.dbId, rating, comment, mediaUrl, mediaType);
+  clearReviewMedia();
   closeSheet();
   toast('Merci ! Votre avis est publié sur le profil du transitaire.', 'success');
   renderAll();
