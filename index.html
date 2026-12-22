@@ -715,6 +715,7 @@ const defaultData = {
   scanQueue: [],
   waLogs: [],
   highlightId: null,
+  employees: [],
   notifications: []
 };
 
@@ -730,6 +731,7 @@ function clearPrivateState() {
   state.favoriteAgencies = [];
   state.scanQueue = [];
   state.waLogs = [];
+  state.employees = [];
   state.highlightId = null;
   state.clientProfile = { city: '', country: '', email: '', bio: '', avatarId: null, avatarPhoto: null };
   state.parcelFilter = { query: '', status: 'all' };
@@ -1925,12 +1927,39 @@ async function loadLiveSupabaseData() {
       }
     }
 
-    // Match owned agency for forwarder
+    // Match owned agency OR employee assignment for forwarder
     if (state.session.role === 'forwarder') {
       const mine = state.agencies.find(a => a.ownerId === state.session.userId);
       if (mine) {
+        state.session.isEmployee = false;
         state.session.agencyId = mine.id;
         state.session.agencyName = mine.name;
+        const { data: empRows } = await supabaseClient
+          .from('agency_employees')
+          .select('*')
+          .eq('agency_id', mine.id)
+          .order('created_at', { ascending: false });
+        if (empRows) state.employees = empRows;
+      } else {
+        const { data: myEmp } = await supabaseClient
+          .from('agency_employees')
+          .select('*')
+          .eq('user_id', state.session.userId)
+          .eq('active', true)
+          .maybeSingle();
+        if (myEmp) {
+          const empAg = state.agencies.find(a => a.id === myEmp.agency_id);
+          state.session.isEmployee = true;
+          state.session.employeeId = myEmp.id;
+          state.session.jobTitle = myEmp.job_title || 'Agent';
+          state.session.name = myEmp.full_name || state.session.name;
+          state.session.whatsapp = myEmp.whatsapp || state.session.whatsapp || '';
+          state.session.avatarUrl = myEmp.avatar_url || '';
+          state.session.avatarId = myEmp.avatar_id || '';
+          state.session.agencyId = myEmp.agency_id;
+          state.session.agencyName = empAg ? empAg.name : (state.session.agencyName || 'Agence');
+          if (state.tab === 'agency') state.tab = 'emp_profile';
+        }
       }
     }
 
@@ -2244,11 +2273,93 @@ function openAccountSheet() {
         </div>
       </div>
 
-      <button onclick="logout()" class="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center justify-center gap-2">
-        <i data-lucide="log-out" class="w-4 h-4"></i> Se déconnecter
-      </button>
+      <div class="pt-1 space-y-2">
+        <button type="button" onclick="openLegalSheet()" class="w-full py-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[#0f2532] font-bold flex items-center justify-center gap-2">
+          <i data-lucide="shield-check" class="w-4 h-4 text-[#ee813c]"></i> Confidentialité et CGU
+        </button>
+        <button onclick="logout()" class="w-full py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold flex items-center justify-center gap-2">
+          <i data-lucide="log-out" class="w-4 h-4"></i> Se déconnecter
+        </button>
+        <button type="button" onclick="confirmDeleteAccount()" class="w-full py-2.5 rounded-xl text-slate-500 hover:text-rose-600 font-semibold text-[11px] flex items-center justify-center gap-1.5">
+          <i data-lucide="trash-2" class="w-3.5 h-3.5"></i> Supprimer mon compte
+        </button>
+      </div>
     </div>
   `);
+}
+
+function openLegalSheet() {
+  openSheet('Confidentialité et CGU', `
+    <div class="space-y-4 text-xs text-slate-600 leading-relaxed">
+      <div class="p-3.5 rounded-2xl bg-[#F1F1F1] space-y-1.5">
+        <div class="font-display font-bold text-[#0f2532]">Protection de vos données</div>
+        <p>IFLOG collecte uniquement les informations nécessaires au suivi de vos colis (nom, e-mail, WhatsApp, réservations, étapes de scan et avis publiés). Vos données ne sont jamais vendues.</p>
+      </div>
+      <div class="p-3.5 rounded-2xl bg-[#F1F1F1] space-y-1.5">
+        <div class="font-display font-bold text-[#0f2532]">Caméra et IA de shipping mark</div>
+        <p>La caméra est utilisée uniquement quand vous lancez un scan. En mode visiteur, aucune donnée privée d'un autre utilisateur n'est accessible.</p>
+      </div>
+      <div class="p-3.5 rounded-2xl bg-[#F1F1F1] space-y-1.5">
+        <div class="font-display font-bold text-[#0f2532]">Conditions d'utilisation</div>
+        <p>IFLOG met en relation clients et transitaires et facilite le suivi logistique. Chaque transitaire reste responsable de ses tarifs, délais et expéditions.</p>
+      </div>
+      <a href="./privacy.html" target="_blank" rel="noopener noreferrer" class="w-full py-3 rounded-xl bg-[#0f2532] text-white font-bold flex items-center justify-center gap-2">
+        <i data-lucide="external-link" class="w-4 h-4"></i> Ouvrir la page complète
+      </a>
+    </div>
+  `);
+}
+
+function confirmDeleteAccount() {
+  if (!requireAuth('supprimer votre compte', state.session ? state.session.role : 'client')) return;
+  openSheet('Supprimer mon compte', `
+    <div class="space-y-4 text-xs text-center py-1">
+      <div class="w-14 h-14 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+        <i data-lucide="alert-triangle" class="w-7 h-7"></i>
+      </div>
+      <div class="space-y-1.5 px-2">
+        <h3 class="font-display text-base font-extrabold text-[#0f2532]">Confirmer la suppression</h3>
+        <p class="text-slate-500 leading-relaxed">
+          Cette action supprimera votre profil, vos favoris et vos notifications enregistrées, puis vous déconnectera de l'application.
+        </p>
+      </div>
+      <div class="space-y-2 pt-1">
+        <button type="button" id="del-acc-btn" onclick="executeDeleteAccount()" class="w-full py-3.5 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-sm transition">
+          Oui, supprimer mon compte
+        </button>
+        <button type="button" onclick="closeSheet()" class="w-full py-2.5 rounded-2xl bg-[#F1F1F1] text-[#0f2532] font-bold text-xs">
+          Annuler
+        </button>
+      </div>
+    </div>
+  `);
+}
+
+async function executeDeleteAccount() {
+  if (!state.session || state.session.isGuest || !state.session.userId) return;
+  const btn = document.getElementById('del-acc-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Suppression en cours...'; }
+  const uid = state.session.userId;
+  try {
+    if (supabaseReady && supabaseClient) {
+      await supabaseClient.from('favorites').delete().eq('client_id', uid);
+      await supabaseClient.from('notifications').delete().eq('user_id', uid);
+      await supabaseClient.from('profiles').delete().eq('id', uid);
+      if (supaRealtimeChannel) { supabaseClient.removeChannel(supaRealtimeChannel); supaRealtimeChannel = null; }
+      await supabaseClient.auth.signOut().catch(() => {});
+    }
+  } catch (err) {
+    console.warn('executeDeleteAccount:', err);
+  }
+  stopCamera();
+  if (typeof stopShippingMarkCamera === 'function') stopShippingMarkCamera();
+  closeSheet();
+  clearPrivateState();
+  state.session = null;
+  state.authStep = 'choose';
+  try { localStorage.removeItem('iflog_live_v1'); } catch (e) {}
+  toast('Votre compte et vos données de profil ont été supprimés.', 'success');
+  renderAll();
 }
 
 function logout() {
@@ -2336,6 +2447,9 @@ function setTab(tab) {
       return;
     }
   }
+  if (state.session && state.session.isEmployee && tab === 'agency') {
+    tab = 'emp_profile';
+  }
   if (tab !== 'scanner') stopCamera();
   state.tab = tab;
   saveState(); renderAll();
@@ -2360,11 +2474,15 @@ function renderAll() {
   const avatarEl = document.getElementById('header-avatar');
   if (avatarEl) {
     const cp = state.clientProfile || {};
-    if (isClient && cp.avatarPhoto) {
-      avatarEl.innerHTML = `<img src="${cp.avatarPhoto}" alt="Avatar" class="w-full h-full object-cover rounded-full" />`;
+    const empPhoto = !isClient && state.session.isEmployee && state.session.avatarUrl;
+    const empAvId = !isClient && state.session.isEmployee && state.session.avatarId;
+    if ((isClient && cp.avatarPhoto) || empPhoto) {
+      const srcImg = isClient ? cp.avatarPhoto : state.session.avatarUrl;
+      avatarEl.innerHTML = `<img src="${esc(srcImg)}" alt="Avatar" class="w-full h-full object-cover rounded-full" />`;
       avatarEl.className = 'w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 border-white shadow-md group-active:scale-95 transition';
-    } else if (isClient && cp.avatarId) {
-      const av = typeof BRAND_AVATARS !== 'undefined' ? BRAND_AVATARS.find(a => a.id === cp.avatarId) : null;
+    } else if ((isClient && cp.avatarId) || empAvId) {
+      const targetAvId = isClient ? cp.avatarId : state.session.avatarId;
+      const av = typeof BRAND_AVATARS !== 'undefined' ? BRAND_AVATARS.find(a => a.id === targetAvId) : null;
       if (av) {
         avatarEl.innerHTML = av.svg;
         avatarEl.className = 'w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 border-white shadow-md group-active:scale-95 transition';
@@ -2387,7 +2505,9 @@ function renderAll() {
       const loc = (state.clientProfile && (state.clientProfile.city || state.clientProfile.country)) ? `${state.clientProfile.city || ''}${state.clientProfile.city && state.clientProfile.country ? ', ' : ''}${state.clientProfile.country || ''}` : 'Espace Client';
       subEl.innerHTML = `<i data-lucide="map-pin" class="w-3 h-3 text-[#ee813c]"></i><span>${esc(loc)}</span>`;
     } else {
-      const agencyTxt = state.session.agencyName || 'Mon Agence';
+      const agencyTxt = state.session.isEmployee
+        ? `${state.session.jobTitle || 'Employé'} · ${state.session.agencyName || 'Agence'}`
+        : (state.session.agencyName || 'Mon Agence');
       const dotCls = state.offline ? 'bg-[#ee813c]' : 'bg-emerald-500';
       subEl.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${dotCls}"></span><span class="truncate">${esc(agencyTxt)}</span>`;
     }
@@ -2418,7 +2538,9 @@ function renderAll() {
         { id: 'scanner', icon: 'scan-barcode', label: 'Scanner', primary: true },
         { id: 'reservations', icon: 'calendar-check', label: 'Résa.', count: (state.reservations || []).filter(r => r.status === 'En attente').length },
         { id: 'parcels', icon: 'package', label: 'Colis', count: (state.parcels || []).length },
-        { id: 'agency', icon: 'building-2', label: 'Agence' }
+        state.session.isEmployee
+          ? { id: 'emp_profile', icon: 'circle-user-round', label: 'Profil' }
+          : { id: 'agency', icon: 'building-2', label: 'Agence' }
       ];
 
   document.getElementById('bottom-nav').innerHTML = nav.map(item => {
@@ -2452,6 +2574,7 @@ function renderAll() {
     if (state.tab === 'scanner') s.innerHTML = renderForwarderScanner();
     else if (state.tab === 'reservations') s.innerHTML = renderForwarderReservations();
     else if (state.tab === 'parcels') s.innerHTML = renderForwarderParcels();
+    else if (state.tab === 'emp_profile') s.innerHTML = renderEmployeeProfile();
     else if (state.tab === 'agency') s.innerHTML = renderForwarderAgency();
     else if (state.tab === 'rates') s.innerHTML = renderForwarderRates();
     else s.innerHTML = renderWaLogs();
@@ -3786,8 +3909,16 @@ function renderMyIflog() {
       <!-- Quick Utility Links -->
       <div class="card-ui rounded-2xl divide-y divide-slate-100 dark:divide-white/10 text-xs overflow-hidden">
         
-        <button onclick="logout()" class="w-full px-4 py-3 flex items-center justify-between text-rose-600 dark:text-rose-400 hover:bg-rose-50/60 dark:hover:bg-rose-500/10 transition">
+        <button type="button" onclick="openLegalSheet()" class="w-full px-4 py-3 flex items-center justify-between text-[#0f2532] hover:bg-slate-50 transition">
+          <span class="flex items-center gap-2.5 font-semibold"><i data-lucide="shield-check" class="w-4 h-4 text-[#ee813c]"></i> Confidentialité et CGU</span>
+          <i data-lucide="chevron-right" class="w-4 h-4 text-slate-400"></i>
+        </button>
+        <button onclick="logout()" class="w-full px-4 py-3 flex items-center justify-between text-rose-600 hover:bg-rose-50/60 transition">
           <span class="flex items-center gap-2.5 font-semibold"><i data-lucide="log-out" class="w-4 h-4"></i> Se déconnecter</span>
+          <i data-lucide="chevron-right" class="w-4 h-4"></i>
+        </button>
+        <button type="button" onclick="confirmDeleteAccount()" class="w-full px-4 py-3 flex items-center justify-between text-slate-500 hover:bg-rose-50/50 hover:text-rose-600 transition">
+          <span class="flex items-center gap-2.5 font-semibold"><i data-lucide="trash-2" class="w-4 h-4"></i> Supprimer mon compte</span>
           <i data-lucide="chevron-right" class="w-4 h-4"></i>
         </button>
       </div>
@@ -4285,7 +4416,7 @@ function handleScan(code) {
     toast('Étape déjà validée (doublon bloqué).', 'warning'); return;
   }
   existing.status = info.target;
-  existing.history.push({ step: info.target, time: `Aujourd'hui · ${nowShort()}` });
+  const opSuffix = state.session && state.session.isEmployee && state.session.name ? ` · par ${state.session.name.split(' ')[0]}` : ''; existing.history.push({ step: info.target, time: `${formatNowDateTime()}${opSuffix}` });
   saveState(); renderAll();
   supaUpsertParcel(existing).then(r => {
     if (!r || !r.ok) toast('Erreur mise à jour colis : ' + ((r && r.error) || 'inconnue'), 'error');
@@ -5228,6 +5359,394 @@ function renderAgencyClientsTab(ag) {
     </div>`;
 }
 
+async function callManageEmployee(payload) {
+  const supaUrl = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_URL) || '').trim();
+  const supaKey = ((window.IFLOG_CONFIG && window.IFLOG_CONFIG.SUPABASE_ANON_KEY) || '').trim();
+  if (!supaUrl || !supaKey) return { ok: false, error: 'Configuration Supabase manquante.' };
+  let authToken = supaKey;
+  if (supabaseReady && supabaseClient) {
+    try {
+      const { data } = await supabaseClient.auth.getSession();
+      if (data && data.session && data.session.access_token) authToken = data.session.access_token;
+    } catch (e) {}
+  }
+  const resp = await fetch(`${supaUrl.replace(/\/$/, '')}/functions/v1/manage-employee`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${authToken}`, 'apikey': supaKey },
+    body: JSON.stringify(payload)
+  });
+  if (resp.status === 404) {
+    return { ok: false, error: 'Déployez la fonction Edge "manage-employee" dans Supabase pour activer cette action.' };
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) return { ok: false, error: data.error || `Erreur serveur (${resp.status})` };
+  return { ok: true, ...data };
+}
+
+function generateTempPassword(inputId) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let pwd = 'IF';
+  for (let i = 0; i < 6; i++) pwd += chars[Math.floor(Math.random() * chars.length)];
+  const el = document.getElementById(inputId);
+  if (el) { el.value = pwd; el.type = 'text'; }
+}
+
+function openAddEmployeeSheet() {
+  if (!requireAuth('ajouter un employé', 'forwarder')) return;
+  openSheet('Ajouter un employé', `
+    <form onsubmit="submitAddEmployee(event)" class="space-y-3.5 text-xs">
+      <div class="p-3 rounded-2xl bg-[#fff8f3] border border-[#ee813c]/25 text-[#c85e1e] text-[11px] leading-snug">
+        L'employé aura accès à <strong>Scanner</strong>, <strong>Résa.</strong> et <strong>Colis</strong>, mais ne verra jamais l'onglet <strong>Agence</strong>.
+      </div>
+      <div>
+        <label class="font-semibold block mb-1 text-[#0f2532]">Nom complet *</label>
+        <input name="full_name" required placeholder="ex: Jean Mukendi" class="input-ui w-full px-3.5 py-2.5 rounded-xl" />
+      </div>
+      <div>
+        <label class="font-semibold block mb-1 text-[#0f2532]">Poste / Rôle *</label>
+        <input id="emp-job-input" name="job_title" required placeholder="ex: Agent entrepôt Chine" class="input-ui w-full px-3.5 py-2.5 rounded-xl" />
+        <div class="flex flex-wrap gap-1.5 mt-1.5">
+          ${['Agent entrepôt Chine', 'Chargé réception', 'Responsable expéditions', 'Service client'].map(t => `
+            <button type="button" onclick="document.getElementById('emp-job-input').value='${t}'" class="px-2 py-1 rounded-full bg-[#F1F1F1] text-[#0f2532] text-[10px] font-bold hover:bg-slate-200">${t}</button>
+          `).join('')}
+        </div>
+      </div>
+      <div>
+        <label class="font-semibold block mb-1 text-[#0f2532]">Adresse e-mail de connexion *</label>
+        <input name="email" type="email" required placeholder="employe@email.com" class="input-ui w-full px-3.5 py-2.5 rounded-xl" />
+      </div>
+      <div>
+        <label class="font-semibold block mb-1 text-[#0f2532]">WhatsApp <span class="text-[10px] font-normal text-slate-400">(optionnel)</span></label>
+        <input name="whatsapp" placeholder="+243..." class="input-ui w-full px-3.5 py-2.5 rounded-xl font-mono" />
+      </div>
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <label class="font-semibold text-[#0f2532]">Mot de passe de connexion *</label>
+          <button type="button" onclick="generateTempPassword('emp-pwd-input')" class="text-[10.5px] font-bold text-[#ee813c]">Générer</button>
+        </div>
+        <input id="emp-pwd-input" name="password" type="text" required minlength="6" placeholder="Minimum 6 caractères" class="input-ui w-full px-3.5 py-2.5 rounded-xl font-mono" />
+      </div>
+      <button id="emp-add-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-sm shadow-lg shadow-[#ee813c]/25 transition">
+        Créer le compte et préparer l'invitation
+      </button>
+    </form>
+  `);
+}
+
+function openEmployeeInviteSheet(emp, passwordUsed = '') {
+  const agName = (state.session && state.session.agencyName) || 'IFLOG';
+  const appUrl = 'https://iflog-ashen.vercel.app/?role=forwarder';
+  const msg = `Bonjour ${emp.full_name},\n\nVous êtes invité(e) à rejoindre l'équipe ${agName} sur IFLOG en tant que ${emp.job_title}.\n\nLien de connexion : ${appUrl}\nEmail : ${emp.email}${passwordUsed ? `\nMot de passe : ${passwordUsed}` : ''}\n\nÀ votre première connexion, choisissez "Transitaire" puis entrez ces identifiants.`;
+  const mailtoUrl = `mailto:${encodeURIComponent(emp.email)}?subject=${encodeURIComponent(`Invitation équipe ${agName} - IFLOG`)}&body=${encodeURIComponent(msg)}`;
+  const waDigits = String(emp.whatsapp || '').replace(/\D/g, '');
+  const waUrl = `https://wa.me/${waDigits}?text=${encodeURIComponent(msg)}`;
+
+  openSheet('Invitation employé prête', `
+    <div class="space-y-4 text-xs">
+      <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 space-y-1">
+        <div class="font-display font-bold text-sm">Compte créé pour ${esc(emp.full_name)}</div>
+        <div>Poste : <strong>${esc(emp.job_title)}</strong></div>
+        <div class="font-mono text-[11px]">Email : ${esc(emp.email)}</div>
+        ${passwordUsed ? `<div class="font-mono text-[11px]">Mot de passe : <strong>${esc(passwordUsed)}</strong></div>` : ''}
+      </div>
+      <div class="space-y-2">
+        <a href="${mailtoUrl}" class="w-full py-3.5 rounded-2xl bg-[#0f2532] hover:bg-[#163447] text-white font-bold flex items-center justify-center gap-2">
+          <i data-lucide="mail" class="w-4 h-4 text-[#ee813c]"></i> Envoyer l'invitation par e-mail
+        </a>
+        <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="w-full py-3.5 rounded-2xl bg-[#25D366] hover:bg-[#1fb959] text-white font-bold flex items-center justify-center gap-2">
+          <i data-lucide="message-circle" class="w-4 h-4"></i> Envoyer sur WhatsApp
+        </a>
+        <button type="button" onclick="copyText(${JSON.stringify(msg)}, 'Invitation copiée !')" class="w-full py-3 rounded-2xl bg-[#F1F1F1] text-[#0f2532] font-bold flex items-center justify-center gap-2">
+          <i data-lucide="copy" class="w-4 h-4"></i> Copier les accès
+        </button>
+      </div>
+    </div>
+  `);
+}
+
+async function submitAddEmployee(e) {
+  e.preventDefault();
+  const fd = new FormData(e.target);
+  const full_name = String(fd.get('full_name') || '').trim();
+  const job_title = String(fd.get('job_title') || 'Agent entrepôt').trim();
+  const email = String(fd.get('email') || '').trim().toLowerCase();
+  const whatsapp = String(fd.get('whatsapp') || '').trim();
+  const password = String(fd.get('password') || '');
+  const btn = document.getElementById('emp-add-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Création en cours...'; }
+
+  const res = await callManageEmployee({ action: 'create', full_name, job_title, email, whatsapp, password });
+  if (!res.ok) {
+    if (btn) { btn.disabled = false; btn.textContent = "Créer le compte et préparer l'invitation"; }
+    toast(res.error || 'Erreur création employé.', 'error');
+    return;
+  }
+  if (!Array.isArray(state.employees)) state.employees = [];
+  state.employees.unshift(res.employee);
+  saveState();
+  closeSheet();
+  renderAll();
+  toast('Employé ajouté avec succès !', 'success');
+  setTimeout(() => openEmployeeInviteSheet(res.employee, password), 180);
+}
+
+function openEmployeePasswordSheet(userId, name) {
+  openSheet(`Mot de passe · ${name}`, `
+    <form onsubmit="submitEmployeePassword(event, '${esc(userId)}')" class="space-y-3.5 text-xs">
+      <p class="text-slate-500">Définissez un nouveau mot de passe pour <strong>${esc(name)}</strong>.</p>
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <label class="font-semibold text-[#0f2532]">Nouveau mot de passe *</label>
+          <button type="button" onclick="generateTempPassword('emp-new-pwd')" class="text-[10.5px] font-bold text-[#ee813c]">Générer</button>
+        </div>
+        <input id="emp-new-pwd" name="password" type="text" required minlength="6" placeholder="Minimum 6 caractères" class="input-ui w-full px-3.5 py-2.5 rounded-xl font-mono" />
+      </div>
+      <button id="emp-pwd-btn" type="submit" class="w-full py-3 rounded-2xl bg-[#0f2532] text-white font-bold">Mettre à jour le mot de passe</button>
+    </form>
+  `);
+}
+
+async function submitEmployeePassword(e, userId) {
+  e.preventDefault();
+  const password = String(new FormData(e.target).get('password') || '');
+  const btn = document.getElementById('emp-pwd-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Mise à jour...'; }
+  const res = await callManageEmployee({ action: 'update_password', user_id: userId, password });
+  if (!res.ok) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Mettre à jour le mot de passe'; }
+    toast(res.error || 'Erreur mise à jour.', 'error');
+    return;
+  }
+  const emp = (state.employees || []).find(x => x.user_id === userId);
+  closeSheet();
+  toast('Mot de passe modifié !', 'success');
+  if (emp) setTimeout(() => openEmployeeInviteSheet(emp, password), 180);
+}
+
+function confirmDeleteEmployee(userId, name) {
+  openSheet('Supprimer cet employé', `
+    <div class="space-y-4 text-xs text-center py-1">
+      <div class="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto">
+        <i data-lucide="user-x" class="w-6 h-6"></i>
+      </div>
+      <div class="space-y-1">
+        <div class="font-display font-extrabold text-sm text-[#0f2532]">Retirer ${esc(name)} ?</div>
+        <p class="text-slate-500">Son accès à votre agence sera révoqué immédiatement.</p>
+      </div>
+      <div class="space-y-2">
+        <button type="button" id="emp-del-btn" onclick="executeDeleteEmployee('${esc(userId)}')" class="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold">Oui, supprimer</button>
+        <button type="button" onclick="closeSheet()" class="w-full py-2.5 rounded-2xl bg-[#F1F1F1] text-[#0f2532] font-bold">Annuler</button>
+      </div>
+    </div>
+  `);
+}
+
+async function executeDeleteEmployee(userId) {
+  const btn = document.getElementById('emp-del-btn');
+  if (btn) { btn.disabled = true; btn.textContent = 'Suppression...'; }
+  const res = await callManageEmployee({ action: 'delete', user_id: userId });
+  if (!res.ok) {
+    if (btn) { btn.disabled = false; btn.textContent = 'Oui, supprimer'; }
+    toast(res.error || 'Erreur suppression.', 'error');
+    return;
+  }
+  state.employees = (state.employees || []).filter(x => x.user_id !== userId);
+  saveState();
+  closeSheet();
+  toast('Employé supprimé de votre équipe.', 'success');
+  renderAll();
+}
+
+function renderAgencyTeamTab(ag) {
+  const brand = getAgencyBrandColor(ag);
+  const emps = state.employees || [];
+  return `
+    <div class="space-y-3.5 text-xs">
+      <div class="flex items-center justify-between px-0.5">
+        <div>
+          <h3 class="font-display text-base font-extrabold text-[#0f2532]">Mon équipe (${emps.length})</h3>
+          <p class="text-[11px] text-slate-500 mt-0.5">Donnez accès au scan et aux colis sans ouvrir vos réglages</p>
+        </div>
+        <button type="button" onclick="openAddEmployeeSheet()" class="px-3.5 py-2 rounded-full text-white font-bold text-[11px] flex items-center gap-1 shadow-sm shrink-0" style="background:${brand};">
+          <i data-lucide="plus" class="w-3.5 h-3.5"></i> Ajouter
+        </button>
+      </div>
+
+      ${emps.length ? emps.map(emp => `
+        <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+          <div class="flex items-center gap-3">
+            <div class="w-11 h-11 rounded-2xl text-white font-display font-extrabold text-xs flex items-center justify-center shrink-0 overflow-hidden" style="background:${brand};">
+              ${emp.avatar_url ? `<img src="${esc(emp.avatar_url)}" class="w-full h-full object-cover" />` : esc(initials(emp.full_name))}
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="font-display font-extrabold text-sm text-[#0f2532] truncate">${esc(emp.full_name)}</span>
+                <span class="w-2 h-2 rounded-full ${emp.active !== false ? 'bg-emerald-500' : 'bg-slate-300'} shrink-0"></span>
+              </div>
+              <div class="inline-block px-2 py-0.5 rounded-full bg-orange-50 text-[#ee813c] text-[10px] font-bold mt-0.5">${esc(emp.job_title || 'Agent')}</div>
+              <div class="text-[10.5px] text-slate-500 truncate mt-1">${esc(emp.email)}</div>
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-100">
+            <button type="button" onclick='openEmployeeInviteSheet(${JSON.stringify(emp).replace(/'/g, "&#39;")})' class="py-2 rounded-xl bg-[#F1F1F1] text-[#0f2532] font-bold text-[10.5px] flex items-center justify-center gap-1">
+              <i data-lucide="send" class="w-3 h-3 text-[#ee813c]"></i> Inviter
+            </button>
+            <button type="button" onclick="openEmployeePasswordSheet('${esc(emp.user_id)}', '${esc(emp.full_name)}')" class="py-2 rounded-xl bg-[#F1F1F1] text-[#0f2532] font-bold text-[10.5px] flex items-center justify-center gap-1">
+              <i data-lucide="key-round" class="w-3 h-3 text-[#0f2532]"></i> MDP
+            </button>
+            <button type="button" onclick="confirmDeleteEmployee('${esc(emp.user_id)}', '${esc(emp.full_name)}')" class="py-2 rounded-xl bg-rose-50 text-rose-600 font-bold text-[10.5px] flex items-center justify-center gap-1">
+              <i data-lucide="trash-2" class="w-3 h-3"></i> Retirer
+            </button>
+          </div>
+        </div>
+      `).join('') : `
+        <div class="bg-white rounded-3xl p-8 text-center shadow-sm border border-slate-100 space-y-3">
+          <div class="w-12 h-12 rounded-2xl bg-[#F1F1F1] text-slate-400 flex items-center justify-center mx-auto">
+            <i data-lucide="users" class="w-6 h-6"></i>
+          </div>
+          <div class="font-display font-bold text-sm text-[#0f2532]">Aucun employé ajouté</div>
+          <p class="text-[11px] text-slate-500 leading-relaxed">Ajoutez vos agents en Chine ou au bureau local pour scanner les colis et répondre aux réservations en équipe.</p>
+          <button type="button" onclick="openAddEmployeeSheet()" class="px-5 py-2.5 rounded-full text-white text-[11px] font-bold" style="background:${brand};">+ Ajouter mon premier employé</button>
+        </div>
+      `}
+    </div>`;
+}
+
+async function uploadEmployeeAvatarPhoto(input) {
+  const file = input && input.files && input.files[0];
+  if (!file || !state.session || !state.session.isEmployee) return;
+  toast('Envoi de la photo...', 'info');
+  const url = await supaUploadAvatarFile(file);
+  if (!url) { toast("Impossible d'envoyer la photo.", 'error'); return; }
+  state.session.avatarUrl = url;
+  state.session.avatarId = '';
+  saveState();
+  if (supabaseReady && supabaseClient) {
+    await supabaseClient.from('agency_employees').update({ avatar_url: url, avatar_id: '' }).eq('user_id', state.session.userId);
+  }
+  toast('Photo de profil mise à jour !', 'success');
+  renderAll();
+}
+
+async function selectEmployeeAvatar(avId) {
+  if (!state.session || !state.session.isEmployee) return;
+  state.session.avatarId = avId;
+  state.session.avatarUrl = '';
+  saveState();
+  if (supabaseReady && supabaseClient) {
+    await supabaseClient.from('agency_employees').update({ avatar_id: avId, avatar_url: '' }).eq('user_id', state.session.userId);
+  }
+  toast('Avatar mis à jour !', 'success');
+  renderAll();
+}
+
+async function saveEmployeeProfileForm(e) {
+  e.preventDefault();
+  if (!state.session || !state.session.isEmployee) return;
+  const fd = new FormData(e.target);
+  const full_name = String(fd.get('full_name') || '').trim();
+  const whatsapp = String(fd.get('whatsapp') || '').trim();
+  if (!full_name) return;
+  state.session.name = full_name;
+  state.session.whatsapp = whatsapp;
+  saveState();
+  if (supabaseReady && supabaseClient) {
+    await supabaseClient.from('agency_employees').update({ full_name, whatsapp }).eq('user_id', state.session.userId);
+    await supabaseClient.from('profiles').update({ full_name, whatsapp }).eq('id', state.session.userId);
+  }
+  toast('Profil mis à jour !', 'success');
+  renderAll();
+}
+
+function renderEmployeeProfile() {
+  const s = state.session || {};
+  const ag = (state.agencies || []).find(a => a.id === s.agencyId) || null;
+  const brand = (ag && ag.brandColor) || '#0f2532';
+  const avList = typeof BRAND_AVATARS !== 'undefined' ? BRAND_AVATARS : [];
+  const selectedAv = avList.find(a => a.id === s.avatarId);
+  const pendingRes = (state.reservations || []).filter(r => r.status === 'En attente').length;
+
+  return `
+    <div class="p-4 space-y-4 text-xs pb-6">
+      <!-- Branded employee hero card -->
+      <div class="rounded-3xl p-5 text-white shadow-lg relative overflow-hidden" style="background:${esc(brand)};">
+        <div class="flex items-center gap-3.5">
+          <div class="w-16 h-16 rounded-full bg-white/15 border-2 border-white overflow-hidden flex items-center justify-center font-display font-extrabold text-lg shrink-0">
+            ${s.avatarUrl
+              ? `<img src="${esc(s.avatarUrl)}" alt="Avatar" class="w-full h-full object-cover" />`
+              : (selectedAv ? selectedAv.svg : esc(initials(s.name || 'EM')))}
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="inline-block px-2 py-0.5 rounded-full bg-white/20 text-white text-[10px] font-bold mb-1">${esc(s.jobTitle || 'Employé')}</div>
+            <div class="font-display text-lg font-extrabold truncate leading-tight">${esc(s.name || 'Employé')}</div>
+            <div class="text-[11px] text-white/80 truncate mt-0.5">${esc(s.agencyName || 'Agence')}</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Quick counters -->
+      <div class="grid grid-cols-2 gap-2.5">
+        <button type="button" onclick="setTab('parcels')" class="bg-white rounded-2xl p-3.5 text-center shadow-sm border border-slate-100">
+          <div class="font-display text-2xl font-extrabold text-[#0f2532]">${(state.parcels || []).length}</div>
+          <div class="text-[10.5px] font-semibold text-slate-500 mt-0.5">Colis de l'agence</div>
+        </button>
+        <button type="button" onclick="setTab('reservations')" class="bg-white rounded-2xl p-3.5 text-center shadow-sm border border-slate-100">
+          <div class="font-display text-2xl font-extrabold text-[#ee813c]">${pendingRes}</div>
+          <div class="text-[10.5px] font-semibold text-slate-500 mt-0.5">Résa. en attente</div>
+        </button>
+      </div>
+
+      <!-- Avatar / Photo selector -->
+      <div class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+        <div class="flex items-center justify-between">
+          <div class="font-display font-bold text-sm text-[#0f2532]">Photo ou avatar</div>
+          <label class="px-3 py-1.5 rounded-full bg-[#0f2532] text-white text-[10.5px] font-bold cursor-pointer">
+            + Ma photo
+            <input type="file" accept="image/*" class="hidden" onchange="uploadEmployeeAvatarPhoto(this)" />
+          </label>
+        </div>
+        <div class="grid grid-cols-5 gap-2">
+          ${avList.slice(0, 5).map(av => `
+            <button type="button" onclick="selectEmployeeAvatar('${esc(av.id)}')" class="aspect-square rounded-2xl overflow-hidden border-2 transition ${s.avatarId === av.id ? 'border-[#ee813c] scale-105' : 'border-slate-100'}">
+              ${av.svg}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+
+      <!-- Editable employee info -->
+      <form onsubmit="saveEmployeeProfileForm(event)" class="bg-white rounded-3xl p-4 shadow-sm border border-slate-100 space-y-3">
+        <div class="font-display font-bold text-sm text-[#0f2532]">Mes informations</div>
+        <div>
+          <label class="font-semibold block mb-1 text-slate-500">Poste (défini par l'agence)</label>
+          <input value="${esc(s.jobTitle || 'Employé')}" disabled class="input-ui w-full px-3.5 py-2.5 rounded-xl opacity-70 font-semibold" />
+        </div>
+        <div>
+          <label class="font-semibold block mb-1 text-[#0f2532]">Nom complet</label>
+          <input name="full_name" required value="${esc(s.name || '')}" class="input-ui w-full px-3.5 py-2.5 rounded-xl" />
+        </div>
+        <div>
+          <label class="font-semibold block mb-1 text-[#0f2532]">E-mail</label>
+          <input value="${esc(s.email || '')}" disabled class="input-ui w-full px-3.5 py-2.5 rounded-xl opacity-70" />
+        </div>
+        <div>
+          <label class="font-semibold block mb-1 text-[#0f2532]">WhatsApp</label>
+          <input name="whatsapp" value="${esc(s.whatsapp || '')}" placeholder="+243..." class="input-ui w-full px-3.5 py-2.5 rounded-xl font-mono" />
+        </div>
+        <button type="submit" class="w-full py-3 rounded-xl text-white font-bold" style="background:${esc(brand)};">Enregistrer mes infos</button>
+      </form>
+
+      <div class="space-y-2">
+        <button type="button" onclick="openLegalSheet()" class="w-full py-3 rounded-xl border border-slate-200 bg-white text-[#0f2532] font-bold flex items-center justify-center gap-2">
+          <i data-lucide="shield-check" class="w-4 h-4 text-[#ee813c]"></i> Confidentialité et CGU
+        </button>
+        <button type="button" onclick="logout()" class="w-full py-3 rounded-xl bg-rose-600 text-white font-bold flex items-center justify-center gap-2">
+          <i data-lucide="log-out" class="w-4 h-4"></i> Se déconnecter
+        </button>
+      </div>
+    </div>`;
+}
+
 function renderAgencyStatsTab(ag) {
   const brand = getAgencyBrandColor(ag);
   const parcels = state.parcels || [];
@@ -5458,6 +5977,7 @@ function renderForwarderAgency() {
     { id: 'warehouses', label: 'Entrepôts', icon: 'warehouse', count: (state.warehouses || []).length },
     { id: 'rates', label: 'Tarifs', icon: 'badge-dollar-sign' },
     { id: 'clients', label: 'Clients', icon: 'users', count: clientsCount },
+    { id: 'team', label: 'Équipe', icon: 'user-plus', count: (state.employees || []).length },
     { id: 'stats', label: 'Stats', icon: 'bar-chart-3' },
     { id: 'walogs', label: 'WhatsApp', icon: 'message-circle', count: (state.waLogs || []).length }
   ];
@@ -5496,6 +6016,8 @@ function renderForwarderAgency() {
     content = renderForwarderRates();
   } else if (sub === 'clients') {
     content = renderAgencyClientsTab(ag);
+  } else if (sub === 'team') {
+    content = renderAgencyTeamTab(ag);
   } else if (sub === 'stats') {
     content = renderAgencyStatsTab(ag);
   } else {
