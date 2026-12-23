@@ -1,5 +1,5 @@
-// Supabase Edge Function: scan-shipping-mark (v3)
-// Auto-decouverte du modele Gemini actif via ListModels + reponse ultra-rapide
+// Supabase Edge Function: scan-shipping-mark (v4 - Ultra Rapide 1-2s)
+// Deploiement : Supabase Dashboard -> Edge Functions -> scan-shipping-mark -> remplacer index.ts -> Deploy
 // Secret requis : GEMINI_API_KEY (dans Edge Functions -> Secrets)
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
@@ -10,72 +10,70 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Methods": "POST, OPTIONS",
 };
 
-const PROMPT = `Tu es un assistant expert en logistique Chine -> Afrique (RDC, Afrique Centrale/Est/Ouest).
-Analyse cette image de shipping mark (etiquette imprimee OU ecrite au stylo/marqueur).
-Formats possibles :
-- Format court : "Billy Butembo +243819482397"
-- Format structure : Name, Post-name, Contact/Tel/WhatsApp, Country/Pays, City/Ville, Product/Produit
-- Ecriture manuscrite, inclinee ou partiellement floue
-
-Si aucun texte de client/shipping mark n'est lisible dans l'image, retourne toutes les chaines vides.
-Sinon, extrais UNIQUEMENT les informations visibles et retourne un JSON STRICT (sans markdown) avec exactement ces cles :
-{
-  "name": "Nom complet du client (Name + Post-name si presents, sinon chaine vide)",
-  "phone": "Numero WhatsApp/telephone nettoye avec indicatif si visible (sinon chaine vide)",
-  "city": "Ville de destination (sinon chaine vide)",
-  "country": "Pays de destination si visible (sinon chaine vide)",
-  "description": "Produit/contenu du colis si indique (sinon chaine vide)",
-  "raw_text": "Resume court du texte lu (max 100 caracteres)"
-}`;
+// Prompt court = moins de tokens = reponse beaucoup plus rapide (1 a 2 secondes)
+const PROMPT = `Lis ce shipping mark (imprime ou manuscrit). Retourne UNIQUEMENT un JSON strict:
+{"name":"","phone":"","city":"","country":"","description":"","raw_text":""}
+Regles: name=nom client, phone=numero tel/WhatsApp avec indicatif si visible, city=ville, country=pays si visible, description=produit si visible, raw_text=resume court (max 80 car). Vide si illisible.`;
 
 let cachedWorkingModel: string | null = null;
 
 function extractJson(text: string): Record<string, string> {
   const cleaned = String(text || "").replace(/```json|```/gi, "").trim();
-  const start = cleaned.indexOf("{");
-  const end = cleaned.lastIndexOf("}");
-  if (start !== -1 && end > start) {
-    return JSON.parse(cleaned.slice(start, end + 1));
-  }
+  const s = cleaned.indexOf("{");
+  const e = cleaned.lastIndexOf("}");
+  if (s !== -1 && e > s) return JSON.parse(cleaned.slice(s, e + 1));
   return JSON.parse(cleaned || "{}");
 }
 
-async function discoverGeminiModels(apiKey: string): Promise<string[]> {
+async function fetchWithTimeout(url: string, opts: RequestInit, ms = 5500): Promise<Response> {
+  const ac = new AbortController();
+  const t = setTimeout(() => ac.abort(), ms);
   try {
-    const res = await fetch("https://generativelanguage.googleapis.com/v1beta/models", {
-      headers: { "x-goog-api-key": apiKey },
-    });
-    if (!res.ok) return [];
+    return await fetch(url, { ...opts, signal: ac.signal });
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+async function discoverFastModel(apiKey: string): Promise<string | null> {
+  try {
+    const res = await fetchWithTimeout(
+      "https://generativelanguage.googleapis.com/v1beta/models",
+      { headers: { "x-goog-api-key": apiKey } },
+      4000
+    );
+    if (!res.ok) return null;
     const data = await res.json();
     const list = Array.isArray(data?.models) ? data.models : [];
-    const supported = list
+    const usable = list
       .filter((m: any) =>
         Array.isArray(m.supportedGenerationMethods) &&
         m.supportedGenerationMethods.includes("generateContent") &&
         typeof m.name === "string"
       )
       .map((m: any) => m.name.replace(/^models\//, ""))
-      .filter((n: string) => /gemini/i.test(n) && !/embedding|imagen|veo|tts|audio|live|aqa/i.test(n));
+      .filter((n: string) => /gemini/i.test(n) && /flash/i.test(n) && !/embedding|imagen|veo|tts|audio|live|aqa|thinking/i.test(n));
 
-    // Prefer fastest Flash models first
-    supported.sort((a: string, b: string) => {
-      const score = (n: string) => {
-        if (/2\.5-flash-lite/i.test(n)) return 1;
-        if (/2\.5-flash$/i.test(n)) return 0;
-        if (/2\.5-flash/i.test(n)) return 2;
-        if (/flash-latest/i.test(n)) return 3;
-        if (/flash/i.test(n)) return 4;
+    if (!usable.length) return null;
+    // Priorite absolute aux modeles "flash-lite" et "flash" (les plus rapides)
+    usable.sort((a: string, b: string) => {
+      const sc = (n: string) => {
+        if (/2\.5-flash-lite/i.test(n)) return 0;
+        if (/2\.0-flash-lite/i.test(n)) return 1;
+        if (/2\.5-flash$/i.test(n)) return 2;
+        if (/2\.0-flash$/i.test(n)) return 3;
+        if (/flash-latest/i.test(n)) return 4;
         return 5;
       };
-      return score(a) - score(b);
+      return sc(a) - sc(b);
     });
-    return supported.slice(0, 6);
+    return usable[0];
   } catch {
-    return [];
+    return null;
   }
 }
 
-async function callModel(
+async function callModelFast(
   model: string,
   apiKey: string,
   imageBase64: string,
@@ -83,54 +81,53 @@ async function callModel(
 ): Promise<{ ok: boolean; status: number; err: string; data?: any }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const genConfig: Record<string, unknown> = {
-    temperature: 0.1,
-    maxOutputTokens: 250,
+    temperature: 0,
+    maxOutputTokens: 160,
     responseMimeType: "application/json",
   };
   if (/2\.5-flash/i.test(model)) {
     genConfig.thinkingConfig = { thinkingBudget: 0 };
   }
 
-  const gemRes = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": apiKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: PROMPT },
-            { inlineData: { mimeType, data: imageBase64 } },
-          ],
-        },
-      ],
-      generationConfig: genConfig,
-    }),
-  });
-
-  if (gemRes.ok) {
-    const gemData = await gemRes.json();
-    const rawOut = gemData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
-    let parsed: Record<string, string> = {};
-    try {
-      parsed = extractJson(rawOut);
-    } catch {
-      parsed = {};
-    }
-    return { ok: true, status: 200, err: "", data: parsed };
-  }
-
-  const errBody = await gemRes.text();
-  let errMsg = errBody.slice(0, 200);
   try {
-    const j = JSON.parse(errBody);
-    errMsg = j?.error?.message || errMsg;
-  } catch {
-    // keep raw snippet
+    const gemRes = await fetchWithTimeout(
+      url,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                { text: PROMPT },
+                { inlineData: { mimeType, data: imageBase64 } },
+              ],
+            },
+          ],
+          generationConfig: genConfig,
+        }),
+      },
+      5500
+    );
+
+    if (gemRes.ok) {
+      const gemData = await gemRes.json();
+      const rawOut = gemData?.candidates?.[0]?.content?.parts?.[0]?.text || "{}";
+      let parsed: Record<string, string> = {};
+      try { parsed = extractJson(rawOut); } catch { parsed = {}; }
+      return { ok: true, status: 200, err: "", data: parsed };
+    }
+
+    const errBody = await gemRes.text();
+    let errMsg = errBody.slice(0, 180);
+    try { errMsg = JSON.parse(errBody)?.error?.message || errMsg; } catch {}
+    return { ok: false, status: gemRes.status, err: errMsg };
+  } catch (e: any) {
+    return { ok: false, status: 504, err: e?.name === "AbortError" ? "Timeout 5.5s" : String(e?.message || e) };
   }
-  return { ok: false, status: gemRes.status, err: errMsg };
 }
 
 serve(async (req) => {
@@ -142,7 +139,7 @@ serve(async (req) => {
     const apiKey = (Deno.env.get("GEMINI_API_KEY") || "").trim();
     if (!apiKey) {
       return new Response(
-        JSON.stringify({ error: "Cle GEMINI_API_KEY manquante dans Supabase -> Edge Functions -> Secrets." }),
+        JSON.stringify({ error: "Cle GEMINI_API_KEY manquante dans Supabase Secrets." }),
         { status: 500, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
       );
     }
@@ -158,22 +155,22 @@ serve(async (req) => {
       );
     }
 
-    // 1. Try cached model first, then fast defaults
+    // 1. Si un modele a deja marche, l'appeler directement en priorite (0 latence)
     const tried = new Set<string>();
-    const initialCandidates = [
+    const fastList = [
       ...(cachedWorkingModel ? [cachedWorkingModel] : []),
-      "gemini-2.5-flash",
-      "gemini-flash-latest",
       "gemini-2.5-flash-lite",
+      "gemini-2.5-flash",
+      "gemini-2.0-flash-lite",
       "gemini-2.0-flash",
     ];
-    const errors: string[] = [];
+    let lastErr = "";
     let lastStatus = 502;
 
-    for (const model of initialCandidates) {
+    for (const model of fastList) {
       if (tried.has(model)) continue;
       tried.add(model);
-      const r = await callModel(model, apiKey, imageBase64, mimeType);
+      const r = await callModelFast(model, apiKey, imageBase64, mimeType);
       if (r.ok) {
         cachedWorkingModel = model;
         return new Response(
@@ -190,7 +187,7 @@ serve(async (req) => {
         );
       }
       lastStatus = r.status;
-      errors.push(`${model}: ${r.status} ${r.err.slice(0, 90)}`);
+      lastErr = `${model}: ${r.err}`;
       if (r.status === 401 || r.status === 403) {
         return new Response(
           JSON.stringify({ error: `Cle Gemini invalide (${r.status}) : ${r.err}` }),
@@ -199,14 +196,12 @@ serve(async (req) => {
       }
     }
 
-    // 2. Dynamic auto-discovery via ListModels (guaranteed to find active models for this key)
-    const discovered = await discoverGeminiModels(apiKey);
-    for (const model of discovered) {
-      if (tried.has(model)) continue;
-      tried.add(model);
-      const r = await callModel(model, apiKey, imageBase64, mimeType);
+    // 2. Ultime fallback rapide : 1 seul modele trouve via ListModels
+    const disc = await discoverFastModel(apiKey);
+    if (disc && !tried.has(disc)) {
+      const r = await callModelFast(disc, apiKey, imageBase64, mimeType);
       if (r.ok) {
-        cachedWorkingModel = model;
+        cachedWorkingModel = disc;
         return new Response(
           JSON.stringify({
             name: String(r.data.name || "").trim(),
@@ -215,19 +210,16 @@ serve(async (req) => {
             country: String(r.data.country || "").trim(),
             description: String(r.data.description || "").trim(),
             raw_text: String(r.data.raw_text || "").trim(),
-            model,
+            model: disc,
           }),
           { status: 200, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
         );
       }
-      lastStatus = r.status;
-      errors.push(`${model}: ${r.status} ${r.err.slice(0, 90)}`);
+      lastErr = `${disc}: ${r.err}`;
     }
 
     return new Response(
-      JSON.stringify({
-        error: `Gemini (${lastStatus}) : ${errors[0] || "Aucun modele disponible."}`,
-      }),
+      JSON.stringify({ error: `Gemini (${lastStatus}) : ${lastErr || "Timeout"}` }),
       { status: 502, headers: { ...CORS_HEADERS, "Content-Type": "application/json" } }
     );
   } catch (err) {
