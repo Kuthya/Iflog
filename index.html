@@ -4485,7 +4485,7 @@ let smLiveTimer = null;
 let smLiveBusy = false;
 let smLiveStartedAt = 0;
 
-function stopShippingMarkCamera() {
+function stopShippingMarkCamera() { if (typeof stopSmStopwatch === 'function') stopSmStopwatch();
   if (smLiveTimer) { clearInterval(smLiveTimer); smLiveTimer = null; }
   if (smLiveStream) {
     try { smLiveStream.getTracks().forEach(t => t.stop()); } catch (e) {}
@@ -4572,7 +4572,14 @@ async function callShippingMarkAI(base64, mimeType = 'image/jpeg', timeoutMs = 1
   }
 }
 
+let smLiveTickTimer = null;
+
+function stopSmStopwatch() {
+  if (smLiveTickTimer) { clearInterval(smLiveTickTimer); smLiveTickTimer = null; }
+}
+
 async function startLiveShippingMarkScan() {
+  stopSmStopwatch();
   stopShippingMarkCamera();
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     setSmScanStatus('Caméra en direct indisponible ici. Utilisez le bouton <strong>Photo</strong> à droite.', 'bg-amber-50 border-amber-200 text-amber-800');
@@ -4585,74 +4592,85 @@ async function startLiveShippingMarkScan() {
 
   try {
     smLiveStream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: { ideal: 'environment' }, width: { ideal: 720 }, height: { ideal: 1280 } },
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1080 }, height: { ideal: 1440 } },
       audio: false
     });
     video.srcObject = smLiveStream;
     await video.play();
     box.classList.remove('hidden');
-    setSmScanStatus('Caméra active : <strong>visez simplement le shipping mark</strong>, l\'IA remplit automatiquement sans appuyer.', 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]');
-    smLiveStartedAt = Date.now();
-    let attempts = 0;
-
-    smLiveTimer = setInterval(async () => {
-      if (smLiveBusy || !smLiveStream || !document.getElementById('sm-live-video')) return;
-      if (video.readyState < 2 || !video.videoWidth) return;
-      smLiveBusy = true;
-      attempts += 1;
-      const t0 = Date.now();
-      if (hint) hint.textContent = `Analyse IA automatique... (${attempts})`;
-
-      try {
-        const maxDim = 640;
-        let w = video.videoWidth;
-        let h = video.videoHeight;
-        if (w > maxDim || h > maxDim) {
-          if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
-          else { w = Math.round(w * (maxDim / h)); h = maxDim; }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        canvas.getContext('2d').drawImage(video, 0, 0, w, h);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.62);
-        const base64 = dataUrl.split(',')[1] || '';
-        if (!base64) { smLiveBusy = false; return; }
-
-        const data = await callShippingMarkAI(base64, 'image/jpeg', 7500);
-        const elapsed = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
-        const filled = applyAiShippingMarkResult(data, elapsed);
-        if (filled > 0) {
-          stopShippingMarkCamera();
-          return;
-        }
-        if (hint) hint.textContent = 'Rapprochez l\'étiquette...';
-      } catch (err) {
-        if (err && err.code === 'NOT_DEPLOYED') {
-          stopShippingMarkCamera();
-          setSmScanStatus('<strong>Module IA non encore déployé sur Supabase.</strong> Déployez <code>scan-shipping-mark</code> avec <code>GEMINI_API_KEY</code>.', 'bg-amber-50 border-amber-200 text-amber-900');
-          return;
-        }
-        const msg = (err && err.name === 'AbortError') ? 'Délai dépassé (connexion lente).' : ((err && err.message) || 'Erreur IA');
-        if (attempts >= 2 && /Gemini|GEMINI_API_KEY|API key|quota|401|403/i.test(msg)) {
-          stopShippingMarkCamera();
-          setSmScanStatus(`<strong>Analyse IA impossible :</strong> ${esc(msg)}`, 'bg-rose-50 border-rose-200 text-rose-800');
-          toast('Vérifiez votre clé GEMINI_API_KEY.', 'warning');
-          return;
-        }
-        if (hint) hint.textContent = 'Nouvelle tentative auto...';
-      } finally {
-        smLiveBusy = false;
-      }
-
-      if (attempts >= 6) {
-        stopShippingMarkCamera();
-        setSmScanStatus('Aucun shipping mark clair détecté. Reprenez en mode <strong>Scanner en direct</strong> plus près ou utilisez <strong>Photo</strong>.', 'bg-amber-50 border-amber-200 text-amber-800');
-      }
-    }, 1100);
+    if (hint) hint.textContent = 'Cadrez tout le texte puis touchez Lire';
+    setSmScanStatus('Caméra prête : cadrez le shipping mark puis touchez <strong>Lire maintenant</strong> (1 seul envoi rapide).', 'bg-[#fff8f3] border-[#ee813c]/30 text-[#0f2532]');
   } catch (err) {
     stopShippingMarkCamera();
-    setSmScanStatus('Accès caméra refusé. Utilisez le bouton <strong>Photo</strong> à droite ou remplissez manuellement.', 'bg-amber-50 border-amber-200 text-amber-800');
+    setSmScanStatus('Accès caméra refusé. Utilisez le bouton <strong>Photo</strong> à droite.', 'bg-amber-50 border-amber-200 text-amber-800');
+  }
+}
+
+async function captureAndReadShippingMark() {
+  if (smLiveBusy) return;
+  const video = document.getElementById('sm-live-video');
+  const hint = document.getElementById('sm-live-hint');
+  const btn = document.getElementById('sm-capture-btn');
+  if (!video || !smLiveStream || video.readyState < 2 || !video.videoWidth) {
+    toast('Patientez 1 seconde que la caméra soit nette.', 'info');
+    return;
+  }
+
+  smLiveBusy = true;
+  const t0 = Date.now();
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span>Lecture IA... 0,0 s</span>'; }
+  if (hint) hint.textContent = 'Analyse rapide en cours...';
+  stopSmStopwatch();
+  smLiveTickTimer = setInterval(() => {
+    const s = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
+    if (btn) btn.innerHTML = `<span>Lecture IA... ${s} s</span>`;
+  }, 150);
+
+  try {
+    const maxDim = 1024;
+    let w = video.videoWidth;
+    let h = video.videoHeight;
+    if (w > maxDim || h > maxDim) {
+      if (w >= h) { h = Math.round(h * (maxDim / w)); w = maxDim; }
+      else { w = Math.round(w * (maxDim / h)); h = maxDim; }
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext('2d').drawImage(video, 0, 0, w, h);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.80);
+    const base64 = dataUrl.split(',')[1] || '';
+    if (!base64) throw new Error('Image vide.');
+
+    const data = await callShippingMarkAI(base64, 'image/jpeg', 11000);
+    const elapsed = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
+    const filled = applyAiShippingMarkResult(data, elapsed);
+    if (filled > 0) {
+      stopSmStopwatch();
+      stopShippingMarkCamera();
+    } else {
+      setSmScanStatus(`Aucun texte lisible (${elapsed} s). Rapprochez la caméra avec plus de lumière puis réessayez, ou utilisez <strong>Photo</strong>.`, 'bg-amber-50 border-amber-200 text-amber-800');
+      if (hint) hint.textContent = 'Texte flou : rapprochez et retouchez Lire';
+    }
+  } catch (err) {
+    if (err && err.code === 'NOT_DEPLOYED') {
+      stopShippingMarkCamera();
+      setSmScanStatus('<strong>Fonction IA non déployée sur Supabase.</strong>', 'bg-rose-50 border-rose-200 text-rose-800');
+    } else {
+      const msg = (err && err.name === 'AbortError')
+        ? 'Réponse trop lente (délai 11 s dépassé). Vérifiez votre connexion ou utilisez Photo.'
+        : ((err && err.message) || 'Erreur IA');
+      setSmScanStatus(`<strong>Analyse IA impossible :</strong> ${esc(msg)}`, 'bg-rose-50 border-rose-200 text-rose-800');
+      if (hint) hint.textContent = 'Erreur : réessayez';
+    }
+  } finally {
+    stopSmStopwatch();
+    smLiveBusy = false;
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = '<i data-lucide="sparkles" class="w-4 h-4"></i><span>Lire maintenant</span>';
+      if (window.lucide) lucide.createIcons();
+    }
   }
 }
 
@@ -4738,26 +4756,30 @@ function openUnknownForm(code) {
       <div class="space-y-2">
         <div class="flex gap-2">
           <button type="button" onclick="startLiveShippingMarkScan()" class="flex-1 py-3 px-4 rounded-2xl bg-[#0f2532] hover:bg-[#163447] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-md active:scale-[0.98] transition">
-            <i data-lucide="scan-line" class="w-4 h-4 text-[#ee813c]"></i>
-            <span>Scanner en direct (IA auto)</span>
+            <i data-lucide="camera" class="w-4 h-4 text-[#ee813c]"></i>
+            <span>Scanner le shipping mark (IA)</span>
           </button>
-          <label class="py-3 px-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-[#0f2532] font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition shrink-0" title="Choisir une photo">
+          <label class="py-3 px-3.5 rounded-2xl border border-slate-200 bg-white hover:bg-slate-50 text-[#0f2532] font-bold text-[11px] flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98] transition shrink-0" title="Importer ou photo appareil">
             <i data-lucide="image" class="w-4 h-4 text-[#ee813c]"></i>
             <span>Photo</span>
-            <input type="file" accept="image/*" class="hidden" onchange="scanShippingMarkImage(this)" />
+            <input type="file" accept="image/*" capture="environment" class="hidden" onchange="scanShippingMarkImage(this)" />
           </label>
         </div>
 
         <div id="sm-live-box" class="hidden relative rounded-3xl overflow-hidden bg-black border-2 border-[#ee813c]/70 shadow-xl">
-          <video id="sm-live-video" playsinline muted autoplay class="w-full h-[58vh] min-h-[340px] max-h-[460px] object-cover"></video>
+          <video id="sm-live-video" playsinline muted autoplay onclick="captureAndReadShippingMark()" class="w-full h-[58vh] min-h-[340px] max-h-[460px] object-cover cursor-pointer"></video>
           <div class="pointer-events-none absolute inset-0 flex items-center justify-center">
-            <div class="w-[86%] h-[82%] rounded-2xl border-2 border-white/90 relative shadow-[0_0_0_999px_rgba(15,37,50,0.42)]">
-              <div class="absolute left-3 right-3 h-0.5 bg-[#ee813c] shadow-[0_0_12px_#ee813c] animate-pulse top-1/2 -translate-y-1/2"></div>
-            </div>
+            <div class="w-[88%] h-[78%] rounded-2xl border-2 border-white/90 relative shadow-[0_0_0_999px_rgba(15,37,50,0.38)]"></div>
           </div>
-          <div class="absolute bottom-3 left-3 right-3 flex items-center justify-between gap-2">
-            <span id="sm-live-hint" class="px-3 py-1.5 rounded-full bg-[#0f2532]/85 text-white text-[11px] font-bold backdrop-blur-sm">Visez tout le shipping mark...</span>
-            <button type="button" onclick="stopShippingMarkCamera()" class="px-3 py-1.5 rounded-full bg-rose-600 text-white text-[11px] font-bold shadow">Arrêter</button>
+          <div class="absolute top-3 right-3">
+            <button type="button" onclick="stopShippingMarkCamera()" class="px-3 py-1.5 rounded-full bg-[#0f2532]/85 text-white text-[11px] font-bold shadow">Fermer</button>
+          </div>
+          <div class="absolute bottom-3 left-3 right-3 flex flex-col items-center gap-2">
+            <span id="sm-live-hint" class="px-3 py-1 rounded-full bg-[#0f2532]/85 text-white text-[10.5px] font-bold backdrop-blur-sm">Cadrez tout le texte puis touchez Lire</span>
+            <button id="sm-capture-btn" type="button" onclick="captureAndReadShippingMark()" class="w-full py-3 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-xs shadow-lg active:scale-[0.98] transition flex items-center justify-center gap-2">
+              <i data-lucide="sparkles" class="w-4 h-4"></i>
+              <span>Lire maintenant</span>
+            </button>
           </div>
         </div>
 
