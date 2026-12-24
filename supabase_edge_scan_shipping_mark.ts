@@ -1,6 +1,6 @@
-// Supabase Edge Function: scan-shipping-mark (v5 - Zero Spam, 1 Requete = 1-3s)
-// Deploiement : Supabase Dashboard -> Edge Functions -> scan-shipping-mark -> remplacer index.ts -> Deploy
-// Secret requis : GEMINI_API_KEY (dans Edge Functions -> Secrets)
+// Supabase Edge Function: scan-shipping-mark (v6 - Modele gemini-3.8-flash officiel)
+// Deploiement : Supabase -> Edge Functions -> "scan-shipping-mark" (celle du milieu) -> index.ts -> Deploy
+// Secret requis : GEMINI_API_KEY (deja enregistre dans Supabase Secrets)
 
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 
@@ -38,14 +38,6 @@ async function callGeminiOnce(
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), timeoutMs);
   try {
-    const genConfig: Record<string, unknown> = {
-      temperature: 0,
-      maxOutputTokens: 180,
-      responseMimeType: "application/json",
-    };
-    if (/2\.5-flash/i.test(model)) {
-      genConfig.thinkingConfig = { thinkingBudget: 0 };
-    }
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
       {
@@ -63,7 +55,11 @@ async function callGeminiOnce(
               ],
             },
           ],
-          generationConfig: genConfig,
+          generationConfig: {
+            temperature: 0,
+            maxOutputTokens: 200,
+            responseMimeType: "application/json",
+          },
         }),
         signal: ac.signal,
       }
@@ -114,10 +110,10 @@ serve(async (req) => {
       );
     }
 
-    // 1 requete directe sur le modele le plus rapide connu, 1 seul fallback si 404/503
+    // Modele recommande directement par Google sur votre cle : gemini-3.8-flash
     const candidates = cachedModel
-      ? [cachedModel, "gemini-2.5-flash-lite", "gemini-2.5-flash"]
-      : ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"];
+      ? [cachedModel, "gemini-3.8-flash", "gemini-flash-latest"]
+      : ["gemini-3.8-flash", "gemini-flash-latest", "gemini-2.5-flash"];
     const unique = [...new Set(candidates)];
     let lastErr = "";
     let lastStatus = 502;
@@ -142,7 +138,6 @@ serve(async (req) => {
       }
       lastStatus = r.status;
       lastErr = `${model} (${r.status}): ${r.err}`;
-      // Ne jamais retenter si erreur de cle (401/403) ou quota (429)
       if (r.status === 401 || r.status === 403 || r.status === 429) break;
     }
 

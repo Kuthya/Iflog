@@ -262,10 +262,13 @@
           </div>
         </button>
 
-        <!-- Only the notification bell icon on the right -->
+        <!-- Notification bell (logged-in) or Inscrivez-vous CTA (guest mode) -->
         <button onclick="openNotificationsSheet()" id="notif-btn" class="relative w-11 h-11 rounded-full header-bell flex items-center justify-center text-[#0f2532] hover:bg-slate-50 active:scale-95 transition shrink-0" aria-label="Notifications">
           <i data-lucide="bell" class="w-5 h-5"></i>
           <span id="notif-badge" class="hidden absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#ee813c] text-white text-[9px] font-extrabold items-center justify-center border-2 border-[#F1F1F1] shadow-sm">0</span>
+        </button>
+        <button onclick="openAuthFromGuest('register', state.session && state.session.role)" id="guest-signup-btn" class="hidden px-4 py-2.5 rounded-full bg-[#ee813c] hover:bg-[#d96e2a] text-white font-display font-bold text-xs shadow-md shadow-[#ee813c]/25 active:scale-95 transition shrink-0 items-center gap-1.5" aria-label="Inscrivez-vous">
+          <span>S'inscrire</span>
         </button>
       </div>
     </header>
@@ -294,6 +297,22 @@
       </div>
     </div>
 
+    <!-- Auth Password Recovery Modal (above #auth-screen z-50, below #toast-box z-[60]) -->
+    <div id="auth-recovery-modal" class="absolute inset-0 bg-[#0a1922]/65 backdrop-blur-[3px] z-[55] hidden items-end justify-center" onclick="if(event.target===this) closeAuthRecoveryModal()">
+      <div class="bg-white text-[#0f2532] w-full rounded-t-[2rem] max-h-[88%] flex flex-col overflow-hidden shadow-2xl sheet-up border-t border-white/10">
+        <div class="pt-2.5 pb-3 px-5 border-b border-slate-100 shrink-0">
+          <div class="w-10 h-1 bg-slate-200 rounded-full mx-auto mb-2.5"></div>
+          <div class="flex items-center justify-between gap-2">
+            <h3 id="auth-recovery-title" class="font-display text-[15px] font-bold text-[#0f2532]">Mot de passe oublié</h3>
+            <button type="button" onclick="closeAuthRecoveryModal()" class="p-1.5 rounded-full bg-[#F1F1F1] text-slate-600 transition" aria-label="Fermer">
+              <i data-lucide="x" class="w-4 h-4"></i>
+            </button>
+          </div>
+        </div>
+        <div id="auth-recovery-body" class="p-5 overflow-y-auto scrollbar-none flex-1"></div>
+      </div>
+    </div>
+
     <!-- Toast Stack -->
     <div id="toast-box" class="absolute top-20 left-4 right-4 z-[60] flex flex-col gap-2 pointer-events-none"></div>
   </div>
@@ -319,6 +338,13 @@ function initSupabase() {
     if (url.startsWith('https://') && key.length > 20 && window.supabase && window.supabase.createClient) {
       supabaseClient = window.supabase.createClient(url, key);
       supabaseReady = true;
+      supabaseClient.auth.onAuthStateChange((event) => {
+        if (event === 'PASSWORD_RECOVERY') {
+          setTimeout(() => {
+            if (typeof openNewPasswordModal === 'function') openNewPasswordModal();
+          }, 250);
+        }
+      });
     } else {
       supabaseReady = false;
     }
@@ -1769,12 +1795,25 @@ function renderAuthScreen() {
                 <i data-lucide="${state.showPwd ? 'eye-off' : 'eye'}" class="w-4 h-4"></i>
               </button>
             </div>
+            ${!isReg ? `
+              <div class="flex justify-end mt-1.5">
+                <button type="button" onclick="openForgotPasswordModal('${isClient ? 'client' : 'forwarder'}')" class="text-[11px] font-bold text-[#ee813c] hover:underline">
+                  Mot de passe oublié ?
+                </button>
+              </div>
+            ` : ''}
           </div>
 
           <button id="auth-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-display font-bold text-sm shadow-lg shadow-[#ee813c]/25 active:scale-[0.98] transition mt-2">
             ${isReg ? 'Créer mon compte' : 'Accéder à mon espace'}
           </button>
         </form>
+
+        <div class="mt-4 pt-3.5 border-t border-slate-100 text-center text-[11.5px] text-slate-500">
+          ${isReg
+            ? `Vous avez déjà un compte ? <button type="button" onclick="state.authMode='login'; renderAll();" class="font-bold text-[#ee813c] hover:underline">Connectez-vous</button>`
+            : `Vous n'avez pas de compte ? <button type="button" onclick="state.authMode='register'; renderAll();" class="font-bold text-[#ee813c] hover:underline">Créez votre compte</button>`}
+        </div>
       </div>
 
       <div class="relative text-center text-[11px] text-slate-500 pt-3 flex items-center justify-center gap-1.5">
@@ -1782,6 +1821,186 @@ function renderAuthScreen() {
         ${supabaseReady ? 'Connexion sécurisée Supabase active' : 'Hors connexion Supabase'}
       </div>
     </div>`;
+}
+
+
+function closeAuthRecoveryModal() {
+  const modal = document.getElementById('auth-recovery-modal');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  modal.classList.remove('flex');
+}
+
+function openForgotPasswordModal(role = 'client') {
+  const modal = document.getElementById('auth-recovery-modal');
+  const titleEl = document.getElementById('auth-recovery-title');
+  const bodyEl = document.getElementById('auth-recovery-body');
+  if (!modal || !titleEl || !bodyEl) return;
+
+  const isForwarder = role === 'forwarder';
+  const existingEmailInput = document.querySelector('#auth-screen input[name="email"]');
+  const prefillEmail = existingEmailInput ? String(existingEmailInput.value || '').trim() : '';
+
+  titleEl.textContent = 'Mot de passe oublié';
+  bodyEl.innerHTML = `
+    <div class="space-y-4 text-xs">
+      <div class="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F1F1F1] text-[#0f2532]">
+        <div class="w-9 h-9 rounded-xl bg-[#ee813c]/15 text-[#ee813c] flex items-center justify-center shrink-0">
+          <i data-lucide="key-round" class="w-4 h-4"></i>
+        </div>
+        <div class="space-y-1">
+          <div class="font-bold text-[12.5px]">Réinitialiser mon accès</div>
+          <p class="text-[11px] text-slate-600 leading-relaxed">
+            Entrez l'adresse e-mail de votre compte. Vous recevrez un lien sécurisé pour choisir un nouveau mot de passe.
+          </p>
+        </div>
+      </div>
+
+      ${isForwarder ? `
+        <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200/80 text-amber-900 text-[11px] leading-relaxed flex items-start gap-2">
+          <i data-lucide="info" class="w-4 h-4 text-amber-600 shrink-0 mt-0.5"></i>
+          <span><strong>Employé d'agence ?</strong> Votre mot de passe est créé par votre responsable d'agence. Demandez-lui directement la réinitialisation.</span>
+        </div>
+      ` : ''}
+
+      <form onsubmit="submitForgotPassword(event)" class="space-y-3">
+        <div>
+          <label class="font-bold text-[#0f2532] block mb-1">Adresse e-mail</label>
+          <div class="relative">
+            <i data-lucide="mail" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input id="forgot-email-input" name="email" type="email" required value="${esc(prefillEmail)}" placeholder="vous@exemple.com" class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+          </div>
+        </div>
+        <button id="forgot-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-display font-bold text-sm shadow-lg shadow-[#ee813c]/25 active:scale-[0.98] transition">
+          Envoyer le lien de réinitialisation
+        </button>
+      </form>
+      <div id="forgot-feedback" class="hidden"></div>
+    </div>
+  `;
+
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  if (window.lucide) lucide.createIcons();
+}
+
+async function submitForgotPassword(e) {
+  e.preventDefault();
+  if (!supabaseReady || !supabaseClient) {
+    toast('Connexion Supabase non configurée.', 'error');
+    return;
+  }
+  const btn = document.getElementById('forgot-submit-btn');
+  const fb = document.getElementById('forgot-feedback');
+  const email = String(new FormData(e.target).get('email') || '').trim();
+  if (!email) {
+    toast('Veuillez saisir votre adresse e-mail.', 'warning');
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Envoi en cours...'; }
+  try {
+    const redirectTo = window.location.origin && window.location.origin.startsWith('http')
+      ? window.location.origin + '/'
+      : 'https://iflog-ashen.vercel.app/';
+    const { error } = await supabaseClient.auth.resetPasswordForEmail(email, { redirectTo });
+    if (error) throw error;
+    if (fb) {
+      fb.className = 'p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] leading-relaxed';
+      fb.innerHTML = '<strong>E-mail envoyé !</strong> Vérifiez votre boîte de réception (et vos courriers indésirables), puis cliquez sur le lien pour créer votre nouveau mot de passe.';
+    }
+    toast('Lien de réinitialisation envoyé !', 'success');
+    if (btn) { btn.textContent = 'Lien envoyé'; btn.className = 'w-full py-3.5 rounded-2xl bg-emerald-600 text-white font-display font-bold text-sm transition'; }
+  } catch (err) {
+    console.warn('resetPasswordForEmail error:', err);
+    if (fb) {
+      fb.className = 'p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px] leading-relaxed';
+      fb.textContent = 'Impossible d\'envoyer le lien : ' + (err && err.message ? err.message : 'vérifiez votre adresse e-mail et réessayez.');
+    }
+    if (btn) { btn.disabled = false; btn.textContent = 'Envoyer le lien de réinitialisation'; }
+  }
+}
+
+function openNewPasswordModal() {
+  const modal = document.getElementById('auth-recovery-modal');
+  const titleEl = document.getElementById('auth-recovery-title');
+  const bodyEl = document.getElementById('auth-recovery-body');
+  if (!modal || !titleEl || !bodyEl) return;
+
+  titleEl.textContent = 'Nouveau mot de passe';
+  bodyEl.innerHTML = `
+    <div class="space-y-4 text-xs">
+      <div class="flex items-start gap-3 p-3.5 rounded-2xl bg-[#F1F1F1] text-[#0f2532]">
+        <div class="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center shrink-0">
+          <i data-lucide="shield-check" class="w-4 h-4"></i>
+        </div>
+        <div class="space-y-1">
+          <div class="font-bold text-[12.5px]">Lien vérifié</div>
+          <p class="text-[11px] text-slate-600 leading-relaxed">
+            Choisissez un nouveau mot de passe sécurisé (minimum 6 caractères) pour accéder à votre compte.
+          </p>
+        </div>
+      </div>
+
+      <form onsubmit="submitNewPassword(event)" class="space-y-3">
+        <div>
+          <label class="font-bold text-[#0f2532] block mb-1">Nouveau mot de passe</label>
+          <input name="newPassword" type="password" minlength="6" required placeholder="Minimum 6 caractères" class="w-full px-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+        </div>
+        <div>
+          <label class="font-bold text-[#0f2532] block mb-1">Confirmer le mot de passe</label>
+          <input name="confirmPassword" type="password" minlength="6" required placeholder="Répétez le mot de passe" class="w-full px-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+        </div>
+        <button id="new-pwd-submit-btn" type="submit" class="w-full py-3.5 rounded-2xl bg-[#0f2532] hover:bg-[#163345] text-white font-display font-bold text-sm shadow-lg shadow-[#0f2532]/20 active:scale-[0.98] transition">
+          Enregistrer mon nouveau mot de passe
+        </button>
+      </form>
+      <div id="new-pwd-feedback" class="hidden"></div>
+    </div>
+  `;
+
+  modal.classList.remove('hidden');
+  modal.classList.add('flex');
+  if (window.lucide) lucide.createIcons();
+}
+
+async function submitNewPassword(e) {
+  e.preventDefault();
+  if (!supabaseReady || !supabaseClient) return;
+  const fd = new FormData(e.target);
+  const p1 = String(fd.get('newPassword') || '');
+  const p2 = String(fd.get('confirmPassword') || '');
+  const fb = document.getElementById('new-pwd-feedback');
+  const btn = document.getElementById('new-pwd-submit-btn');
+
+  if (p1.length < 6) {
+    toast('Le mot de passe doit contenir au moins 6 caractères.', 'warning');
+    return;
+  }
+  if (p1 !== p2) {
+    if (fb) {
+      fb.className = 'p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]';
+      fb.textContent = 'Les deux mots de passe ne correspondent pas.';
+    }
+    return;
+  }
+  if (btn) { btn.disabled = true; btn.textContent = 'Enregistrement...'; }
+  try {
+    const { error } = await supabaseClient.auth.updateUser({ password: p1 });
+    if (error) throw error;
+    toast('Mot de passe mis à jour !', 'success');
+    closeAuthRecoveryModal();
+    if (window.location.hash && window.location.hash.includes('type=recovery')) {
+      history.replaceState(null, '', window.location.pathname + window.location.search);
+    }
+    await bootLiveSession();
+  } catch (err) {
+    console.warn('updateUser password error:', err);
+    if (fb) {
+      fb.className = 'p-3 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-[11px]';
+      fb.textContent = 'Erreur : ' + (err && err.message ? err.message : 'impossible de mettre à jour le mot de passe.');
+    }
+    if (btn) { btn.disabled = false; btn.textContent = 'Enregistrer mon nouveau mot de passe'; }
+  }
 }
 
 let supaRealtimeChannel = null;
@@ -2531,11 +2750,22 @@ function renderAll() {
     }
   }
 
+  // Guest mode header CTA vs logged-in notification bell
+  const notifBtnEl = document.getElementById('notif-btn');
+  const guestSignupBtnEl = document.getElementById('guest-signup-btn');
+  if (state.session && state.session.isGuest) {
+    if (notifBtnEl) { notifBtnEl.classList.add('hidden'); notifBtnEl.classList.remove('flex'); }
+    if (guestSignupBtnEl) { guestSignupBtnEl.classList.remove('hidden'); guestSignupBtnEl.classList.add('inline-flex'); }
+  } else {
+    if (notifBtnEl) { notifBtnEl.classList.remove('hidden'); notifBtnEl.classList.add('flex'); }
+    if (guestSignupBtnEl) { guestSignupBtnEl.classList.add('hidden'); guestSignupBtnEl.classList.remove('inline-flex'); }
+  }
+
   // Notification unread badge
   const unread = getUnreadNotifCount();
   const badge = document.getElementById('notif-badge');
   if (badge) {
-    if (unread > 0) {
+    if (unread > 0 && !(state.session && state.session.isGuest)) {
       badge.textContent = unread > 9 ? '9+' : String(unread);
       badge.classList.remove('hidden');
       badge.classList.add('flex');
@@ -4661,7 +4891,8 @@ async function captureAndReadShippingMark() {
         ? 'Réponse trop lente (délai 11 s dépassé). Vérifiez votre connexion ou utilisez Photo.'
         : ((err && err.message) || 'Erreur IA');
       setSmScanStatus(`<strong>Analyse IA impossible :</strong> ${esc(msg)}`, 'bg-rose-50 border-rose-200 text-rose-800');
-      if (hint) hint.textContent = 'Erreur : réessayez';
+      if (hint) hint.textContent = String(msg).slice(0, 90);
+      toast(String(msg).slice(0, 90), 'error');
     }
   } finally {
     stopSmStopwatch();
@@ -4765,6 +4996,8 @@ function openUnknownForm(code) {
             <input type="file" accept="image/*" capture="environment" class="hidden" onchange="scanShippingMarkImage(this)" />
           </label>
         </div>
+
+        <div id="sm-scan-status" class="hidden"></div>
 
         <div id="sm-live-box" class="hidden relative rounded-3xl overflow-hidden bg-black border-2 border-[#ee813c]/70 shadow-xl">
           <video id="sm-live-video" playsinline muted autoplay onclick="captureAndReadShippingMark()" class="w-full h-[58vh] min-h-[340px] max-h-[460px] object-cover cursor-pointer"></video>
