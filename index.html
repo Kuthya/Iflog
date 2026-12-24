@@ -1707,6 +1707,13 @@ function renderAuthScreen() {
   // STEP 3: Premium LIGHT Login / Register Screen
   const isClient = state.authStep === 'client_form';
   const isReg = state.authMode === 'register';
+  let pendingInv = null;
+  try {
+    const rawInv = localStorage.getItem('iflog_pending_invite_v1');
+    if (rawInv) pendingInv = JSON.parse(rawInv);
+  } catch (e) {}
+  const invPhonePrefill = (isReg && isClient && pendingInv && pendingInv.phone) ? String(pendingInv.phone) : '';
+  const invRefPrefill = (isReg && isClient && pendingInv && pendingInv.ref) ? String(pendingInv.ref) : '';
   el.innerHTML = `
     <div class="flex-1 flex flex-col justify-between py-2 relative">
       <div class="pointer-events-none absolute -top-20 right-0 w-64 h-64 rounded-full bg-[#ee813c]/12 blur-3xl"></div>
@@ -1735,6 +1742,18 @@ function renderAuthScreen() {
               : (isClient ? 'Connectez-vous pour suivre vos colis.' : 'Connectez-vous pour gérer vos scans.')}
           </p>
         </div>
+
+        ${invRefPrefill || invPhonePrefill ? `
+          <div class="mb-4 p-3 rounded-2xl bg-[#ee813c]/10 border border-[#ee813c]/25 text-[#0f2532] text-[11px] leading-relaxed flex items-start gap-2.5">
+            <div class="w-7 h-7 rounded-xl bg-[#ee813c] text-white flex items-center justify-center shrink-0 mt-0.5">
+              <i data-lucide="package-check" class="w-4 h-4"></i>
+            </div>
+            <div>
+              <div class="font-bold text-[#0f2532]">${invRefPrefill ? 'Colis détecté : ' + esc(invRefPrefill) : 'Votre colis vous attend'}</div>
+              <div class="text-slate-600 mt-0.5">Créez votre compte avec le même numéro WhatsApp pour retrouver automatiquement votre colis et ses notifications.</div>
+            </div>
+          </div>
+        ` : ''}
 
         <!-- Animated Segmented Tabs -->
         <div class="grid grid-cols-2 gap-1 bg-[#F1F1F1] p-1 rounded-2xl mb-5">
@@ -1774,8 +1793,9 @@ function renderAuthScreen() {
               <label class="font-bold text-[#0f2532] block mb-1">Numéro WhatsApp</label>
               <div class="relative">
                 <i data-lucide="phone" class="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-                <input name="whatsapp" required placeholder="+243 ..." class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-mono font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
+                <input name="whatsapp" required value="${esc(invPhonePrefill)}" placeholder="+243 ..." class="w-full pl-10 pr-3.5 py-2.5 rounded-xl bg-[#F1F1F1] border border-transparent text-[#0f2532] font-mono font-medium focus:bg-white focus:border-[#ee813c] focus:outline-none focus:ring-4 focus:ring-[#ee813c]/15 transition" />
               </div>
+              ${isClient ? `<p class="text-[10px] text-slate-500 mt-1">Utilisez le même numéro que sur votre shipping mark pour retrouver vos colis automatiquement.</p>` : ''}
             </div>` : ''}
 
           <div>
@@ -2091,6 +2111,22 @@ async function loadLiveSupabaseData() {
       return;
     }
 
+    // 1b. Rattachement automatique des colis sans compte via le numero WhatsApp du client
+    let newlyClaimedTrackings = [];
+    if (state.session.role === 'client' && state.session.userId && !state.session.isEmployee) {
+      try {
+        const { data: claimRes, error: claimErr } = await supabaseClient.rpc('claim_my_parcels_by_whatsapp');
+        if (!claimErr && claimRes && Number(claimRes.claimed_count || 0) > 0) {
+          newlyClaimedTrackings = Array.isArray(claimRes.tracking_numbers) ? claimRes.tracking_numbers : [];
+        }
+      } catch (e) {
+        console.warn('claim_my_parcels_by_whatsapp skipped:', e);
+      }
+    }
+    if (newlyClaimedTrackings.length) {
+      window._lastClaimedTrackings = newlyClaimedTrackings;
+    }
+
     // 2. Reservations (RLS scoped)
     const { data: resRows } = await supabaseClient.from('reservations').select('*').order('created_at', { ascending: false });
     if (resRows) {
@@ -2248,30 +2284,87 @@ function captureInviteFromUrl() {
   } catch (e) {}
 }
 
+function openClaimedParcelsModal(trackings = []) {
+  const list = Array.isArray(trackings) ? trackings.filter(Boolean) : [];
+  if (!list.length) return;
+  const count = list.length;
+  openSheet(count > 1 ? `${count} colis retrouvés !` : 'Colis retrouvé !', `
+    <div class="space-y-4 text-xs text-center py-1">
+      <div class="w-14 h-14 rounded-2xl bg-emerald-500/15 text-emerald-600 flex items-center justify-center mx-auto">
+        <i data-lucide="package-check" class="w-7 h-7"></i>
+      </div>
+      <div class="space-y-1.5 px-2">
+        <h3 class="font-display text-base font-extrabold text-[#0f2532]">
+          ${count > 1 ? `${count} colis liés à votre WhatsApp` : 'Votre colis est déjà dans votre compte'}
+        </h3>
+        <p class="text-slate-500 leading-relaxed">
+          Nous avons automatiquement rattaché ${count > 1 ? 'ces colis et leurs notifications' : 'ce colis et ses notifications'} à votre nouveau compte IFLOG.
+        </p>
+      </div>
+      <div class="flex flex-wrap items-center justify-center gap-2 pt-1">
+        ${list.slice(0, 6).map(t => `<span class="px-3 py-1.5 rounded-full bg-[#F1F1F1] border border-slate-200 font-mono text-[11px] font-extrabold text-[#0f2532]">${esc(t)}</span>`).join('')}
+      </div>
+      <div class="space-y-2 pt-2">
+        <button type="button" onclick="closeSheet(); state.tab='my_parcels'; renderAll();" class="w-full py-3.5 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-display font-bold text-sm shadow-lg shadow-[#ee813c]/25 transition">
+          Voir ${count > 1 ? 'mes colis' : 'mon colis'}
+        </button>
+        <button type="button" onclick="closeSheet(); openNotificationsSheet();" class="w-full py-3 rounded-2xl bg-[#F1F1F1] text-[#0f2532] font-bold text-xs transition">
+          Voir mes notifications
+        </button>
+      </div>
+    </div>
+  `);
+}
+
+async function recheckParcelsByWhatsapp() {
+  if (!supabaseReady || !supabaseClient || !state.session || state.session.isGuest) {
+    toast('Connectez-vous pour synchroniser vos colis.', 'warning');
+    return;
+  }
+  try {
+    toast('Recherche de vos colis via WhatsApp...', 'info');
+    const { data: claimRes, error } = await supabaseClient.rpc('claim_my_parcels_by_whatsapp');
+    if (error) throw error;
+    await loadLiveSupabaseData();
+    const list = (claimRes && Array.isArray(claimRes.tracking_numbers)) ? claimRes.tracking_numbers : [];
+    if (list.length > 0) {
+      openClaimedParcelsModal(list);
+    } else {
+      toast('Aucun nouveau colis trouvé pour ce numéro WhatsApp.', 'info');
+    }
+  } catch (e) {
+    console.warn('recheckParcelsByWhatsapp:', e);
+    toast('Synchronisation impossible pour le moment. Vérifiez que le script SQL WhatsApp est bien activé.', 'warning');
+  }
+}
+
 async function applyPendingInvite() {
   try {
     const raw = localStorage.getItem('iflog_pending_invite_v1');
     if (!raw || !state.session || state.session.isGuest || !state.session.userId) return;
     const inv = JSON.parse(raw);
     if (!inv || (!inv.ref && !inv.phone)) return;
-    if (supabaseReady && supabaseClient && inv.ref) {
-      // Link parcel to this client if unowned
-      await supabaseClient
-        .from('parcels')
-        .update({ client_id: state.session.userId })
-        .eq('tracking_number', inv.ref)
-        .is('client_id', null);
+    if (supabaseReady && supabaseClient) {
+      try {
+        await supabaseClient.rpc('claim_my_parcels_by_whatsapp');
+      } catch (e) {}
       await loadLiveSupabaseData();
     }
     const found = (state.parcels || []).find(p => inv.ref && String(p.tracking || '').toUpperCase() === inv.ref);
+    const claimedList = Array.isArray(window._lastClaimedTrackings) ? window._lastClaimedTrackings : [];
+    window._lastClaimedTrackings = [];
     localStorage.removeItem('iflog_pending_invite_v1');
     if (found) {
-      state.tab = 'home';
+      state.tab = 'my_parcels';
       renderAll();
       toast('Colis ' + found.tracking + ' retrouvé dans votre compte !', 'success');
       if (typeof openParcelSheet === 'function') openParcelSheet(found.tracking);
+    } else if (claimedList.length > 0) {
+      state.tab = 'my_parcels';
+      renderAll();
+      openClaimedParcelsModal(claimedList);
     } else if (inv.ref) {
-      toast('Connecté ! Votre colis ' + inv.ref + ' apparaîtra ici dès validation.', 'info');
+      toast('Connecté ! Vérifiez que votre numéro WhatsApp correspond à celui du colis ' + inv.ref + '.', 'info');
     }
   } catch (e) { console.warn('applyPendingInvite:', e); }
 }
@@ -2411,8 +2504,16 @@ async function submitAuth(e, role) {
       state.tab = role === 'client' ? 'home' : 'scanner';
       await loadLiveSupabaseData();
       subscribeSupabaseRealtime();
-      toast(role === 'client' ? `Bienvenue ${name} !` : `Agence ${agencyName} créée !`, 'success');
-      saveState(); renderAll();
+      const autoClaimed = Array.isArray(window._lastClaimedTrackings) ? window._lastClaimedTrackings : [];
+      if (role === 'client' && autoClaimed.length > 0) {
+        state.tab = 'my_parcels';
+        saveState(); renderAll();
+        openClaimedParcelsModal(autoClaimed);
+        window._lastClaimedTrackings = [];
+      } else {
+        toast(role === 'client' ? `Bienvenue ${name} !` : `Agence ${agencyName} créée !`, 'success');
+        saveState(); renderAll();
+      }
     } else {
       const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
       if (error) throw error;
@@ -3092,17 +3193,41 @@ function renderClientParcels() {
           </div>
           <div class="font-display font-bold text-sm text-[#0f2532]">${all.length ? 'Aucun colis ne correspond' : 'Aucun colis pour le moment'}</div>
           <p class="text-[11px] text-slate-500 leading-relaxed">${all.length ? 'Essayez un autre filtre ou numéro de suivi.' : 'Dès que votre transitaire scannera votre colis ou que vous ferez une réservation, il apparaîtra ici.'}</p>
-          ${all.length ? `<button type="button" onclick="state.parcelFilter={query:'',status:'all'}; renderAll()" class="px-4 py-2 rounded-full bg-[#0f2532] text-white text-[11px] font-bold">Réinitialiser</button>` : `<button type="button" onclick="setTab('marketplace')" class="px-4 py-2.5 rounded-full bg-[#ee813c] text-white text-[11px] font-bold">Trouver un transitaire</button>`}
+          <div class="flex flex-col items-center gap-2 pt-1">
+            ${all.length
+              ? `<button type="button" onclick="state.parcelFilter={query:'',status:'all'}; renderAll()" class="px-4 py-2 rounded-full bg-[#0f2532] text-white text-[11px] font-bold">Réinitialiser</button>`
+              : `<button type="button" onclick="setTab('marketplace')" class="px-4 py-2.5 rounded-full bg-[#ee813c] text-white text-[11px] font-bold">Trouver un transitaire</button>`}
+            ${!state.session || state.session.isGuest ? '' : `
+              <button type="button" onclick="recheckParcelsByWhatsapp()" class="px-4 py-2 rounded-full bg-[#F1F1F1] hover:bg-slate-200/80 text-[#0f2532] text-[11px] font-bold inline-flex items-center gap-1.5 transition">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5 text-[#ee813c]"></i> Retrouver mes colis via WhatsApp
+              </button>
+            `}
+          </div>
         </div>`}
     </div>`;
 }
 
-function clientTrack(e) {
+async function clientTrack(e) {
   e.preventDefault();
   const q = document.getElementById('track-q').value.trim();
-  const p = state.parcels.find(x => x.tracking.toLowerCase() === q.toLowerCase());
-  if (p) openParcelSheet(p.tracking);
-  else toast('Aucun colis trouvé pour ce numéro.', 'warning');
+  if (!q) return;
+  let p = state.parcels.find(x => x.tracking.toLowerCase() === q.toLowerCase());
+  if (p) { openParcelSheet(p.tracking); return; }
+  if (supabaseReady && supabaseClient && state.session && !state.session.isGuest && state.session.role === 'client') {
+    try {
+      const { data: claimRes } = await supabaseClient.rpc('claim_my_parcels_by_whatsapp');
+      if (claimRes && Number(claimRes.claimed_count || 0) > 0) {
+        await loadLiveSupabaseData();
+        p = state.parcels.find(x => x.tracking.toLowerCase() === q.toLowerCase());
+        if (p) {
+          toast('Colis retrouvé et rattaché à votre compte !', 'success');
+          openParcelSheet(p.tracking);
+          return;
+        }
+      }
+    } catch (err) {}
+  }
+  toast('Aucun colis trouvé pour ce numéro dans votre compte.', 'warning');
 }
 
 function openParcelSheet(tracking) {
