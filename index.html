@@ -1919,9 +1919,7 @@ async function submitForgotPassword(e) {
   }
   if (btn) { btn.disabled = true; btn.textContent = 'Envoi en cours...'; }
   try {
-    const redirectTo = window.location.origin && window.location.origin.startsWith('http')
-      ? window.location.origin + '/'
-      : 'https://iflog-ashen.vercel.app/';
+    const redirectTo = getPublicAppBaseUrl();
     const { error } = await supabaseClient.auth.resetPasswordForEmail(email, { redirectTo });
     if (error) throw error;
     if (fb) {
@@ -2108,6 +2106,7 @@ async function loadLiveSupabaseData() {
       clearPrivateState();
       saveState();
       renderAll();
+      applyPendingAgencyLink();
       return;
     }
 
@@ -2274,6 +2273,15 @@ function captureInviteFromUrl() {
     const ref = (params.get('ref') || '').trim().toUpperCase();
     const phone = (params.get('phone') || '').trim();
     const role = (params.get('role') || 'client').trim().toLowerCase();
+    const agencyId = (params.get('agency') || '').trim();
+    if (agencyId) {
+      localStorage.setItem('iflog_pending_agency_v1', JSON.stringify({ agencyId, action: 'profile' }));
+      if (!state.session) {
+        state.session = { role: 'client', isGuest: true, name: 'Visiteur', agencyName: '', whatsapp: '', email: '' };
+        state.tab = 'marketplace';
+      }
+      return;
+    }
     if (ref || phone) {
       localStorage.setItem('iflog_pending_invite_v1', JSON.stringify({ ref, phone, role }));
       if (!state.session) {
@@ -2368,6 +2376,155 @@ async function applyPendingInvite() {
     }
   } catch (e) { console.warn('applyPendingInvite:', e); }
 }
+
+function getPublicAppBaseUrl() {
+  const prod = 'https://iflog-ashen.vercel.app/';
+  try {
+    const origin = (window.location && window.location.origin) || '';
+    const host = (window.location && window.location.hostname) || '';
+    if (origin.startsWith('https://') && host && !/usercontent\.goog|localhost|127\.0\.0\.1/i.test(host)) {
+      return origin.replace(/\/+$/, '') + '/';
+    }
+  } catch (e) {}
+  return prod;
+}
+
+function getAgencyShareUrl(agencyId) {
+  return getPublicAppBaseUrl() + '?agency=' + encodeURIComponent(String(agencyId || ''));
+}
+
+function copyTextFallback(text, okMsg = 'Lien copié !') {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text)
+      .then(() => toast(okMsg, 'success'))
+      .catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try { document.execCommand('copy'); toast(okMsg, 'success'); } catch (e) { toast('Copiez le lien manuellement.', 'warning'); }
+        document.body.removeChild(ta);
+      });
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast(okMsg, 'success'); } catch (e) { toast('Copiez le lien manuellement.', 'warning'); }
+    document.body.removeChild(ta);
+  }
+}
+
+function shareAgencyNative(agencyId) {
+  const a = (state.agencies || []).find(x => x.id === agencyId) || getMyForwarderAgency();
+  if (!a) return;
+  const url = getAgencyShareUrl(a.id || agencyId);
+  const text = `Découvrez ${a.name} (${a.city}, ${a.country}) sur IFLOG : tarifs Chine -> Afrique, adresses d'entrepôts et réservation directe.`;
+  if (navigator.share) {
+    navigator.share({ title: a.name + ' · IFLOG', text, url }).catch(() => {});
+  } else {
+    copyTextFallback(url, 'Lien du profil copié !');
+  }
+}
+
+function openAgencyShareSheet(agencyId) {
+  const a = (state.agencies || []).find(x => x.id === agencyId) || getMyForwarderAgency();
+  if (!a || !a.id) {
+    toast("Profil d'agence introuvable.", 'warning');
+    return;
+  }
+  const url = getAgencyShareUrl(a.id);
+  const waMsg = `Bonjour ! Découvrez ${a.name} (${a.city}, ${a.country}) sur IFLOG pour consulter nos tarifs Chine -> Afrique, nos adresses d'entrepôts et réserver vos colis :\n${url}`;
+  const waUrl = 'https://wa.me/?text=' + encodeURIComponent(waMsg);
+  const brand = getAgencyBrandColor(a);
+  const canNativeShare = typeof navigator !== 'undefined' && !!navigator.share;
+  const isOwnerForwarder = state.session && !state.session.isGuest && state.session.role === 'forwarder';
+
+  openSheet(isOwnerForwarder ? 'Partager mon profil' : 'Partager ce transitaire', `
+    <div class="space-y-4 text-xs">
+      <div class="p-3.5 rounded-2xl flex items-center gap-3 text-white shadow-sm" style="background:${esc(brand)};">
+        ${renderAgencyLogoHtml(a, 'w-12 h-12 rounded-xl border border-white/30', 'text-sm', 'shrink-0')}
+        <div class="min-w-0 flex-1">
+          <div class="font-display font-extrabold text-sm truncate">${esc(a.name)}</div>
+          <div class="text-[11px] text-white/80 truncate">${esc(a.city || '')}${a.city && a.country ? ', ' : ''}${esc(a.country || '')}</div>
+        </div>
+      </div>
+
+      <p class="text-[11.5px] text-slate-600 leading-relaxed">
+        ${isOwnerForwarder
+          ? "Envoyez ce lien à vos clients (même sans compte IFLOG). Ils tomberont directement sur votre profil, vos tarifs et vos entrepôts, puis pourront s'inscrire pour réserver."
+          : "Recommandez ce transitaire à vos amis. Ils accéderont directement à son profil sans même avoir besoin de créer un compte."}
+      </p>
+
+      <div class="space-y-1.5">
+        <label class="font-bold text-[#0f2532] block">Lien public du profil</label>
+        <div class="flex items-center gap-2">
+          <input id="agency-share-url-input" readonly value="${esc(url)}" onclick="this.select()" class="flex-1 min-w-0 px-3 py-2.5 rounded-xl bg-[#F1F1F1] text-[#0f2532] font-mono text-[10.5px] border border-slate-200/80 focus:outline-none" />
+          <button type="button" onclick="copyTextFallback(document.getElementById('agency-share-url-input').value, 'Lien du profil copié !')" class="px-3.5 py-2.5 rounded-xl bg-[#0f2532] text-white font-bold text-[11px] shrink-0 active:scale-95 transition inline-flex items-center gap-1.5">
+            <i data-lucide="copy" class="w-3.5 h-3.5"></i> Copier
+          </button>
+        </div>
+      </div>
+
+      <div class="grid ${canNativeShare ? 'grid-cols-2' : 'grid-cols-1'} gap-2.5 pt-1">
+        <a href="${waUrl}" target="_blank" rel="noopener noreferrer" class="py-3 rounded-2xl bg-[#25D366] hover:bg-[#1fb959] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm shadow-[#25D366]/25 transition">
+          <i data-lucide="message-circle" class="w-4 h-4"></i> WhatsApp
+        </a>
+        ${canNativeShare ? `
+          <button type="button" onclick="shareAgencyNative('${esc(a.id)}')" class="py-3 rounded-2xl bg-[#ee813c] hover:bg-[#d96e2a] text-white font-bold text-xs flex items-center justify-center gap-2 shadow-sm transition">
+            <i data-lucide="share-2" class="w-4 h-4"></i> Autres apps
+          </button>
+        ` : ''}
+      </div>
+    </div>
+  `);
+}
+
+function applyPendingAgencyLink() {
+  try {
+    const raw = localStorage.getItem('iflog_pending_agency_v1');
+    if (!raw) return false;
+    const pending = JSON.parse(raw);
+    if (!pending || !pending.agencyId) return false;
+    const ag = (state.agencies || []).find(x => x.id === pending.agencyId);
+    if (!ag) return false;
+
+    const isLoggedInClient = state.session && !state.session.isGuest && state.session.role === 'client';
+    if (pending.action === 'book' && isLoggedInClient) {
+      localStorage.removeItem('iflog_pending_agency_v1');
+      if (window.location.search && window.location.search.includes('agency=')) {
+        history.replaceState(null, '', window.location.pathname + window.location.hash);
+      }
+      state.selectedAgencyId = ag.id;
+      state.tab = 'book';
+      renderAll();
+      toast('Réservation prête chez ' + ag.name + ' !', 'success');
+      return true;
+    }
+
+    if (pending.action === 'profile') {
+      localStorage.removeItem('iflog_pending_agency_v1');
+      if (window.location.search && window.location.search.includes('agency=')) {
+        history.replaceState(null, '', window.location.pathname + window.location.hash);
+      }
+      if (!state.session || state.session.role === 'client') {
+        state.tab = 'marketplace';
+        renderAll();
+      }
+      setTimeout(() => openAgencySheet(ag.id), 120);
+      return true;
+    }
+    return false;
+  } catch (e) {
+    console.warn('applyPendingAgencyLink:', e);
+    return false;
+  }
+}
+
 captureInviteFromUrl();
 
 async function bootLiveSession() {
@@ -2510,6 +2667,8 @@ async function submitAuth(e, role) {
         saveState(); renderAll();
         openClaimedParcelsModal(autoClaimed);
         window._lastClaimedTrackings = [];
+      } else if (role === 'client' && applyPendingAgencyLink()) {
+        saveState();
       } else {
         toast(role === 'client' ? `Bienvenue ${name} !` : `Agence ${agencyName} créée !`, 'success');
         saveState(); renderAll();
@@ -2566,8 +2725,12 @@ async function submitAuth(e, role) {
       state.tab = prof.role === 'client' ? 'home' : 'scanner';
       await loadLiveSupabaseData();
       subscribeSupabaseRealtime();
-      toast(`Connexion réussie, ${prof.full_name} !`, 'success');
-      saveState(); renderAll();
+      if (state.session && state.session.role === 'client' && applyPendingAgencyLink()) {
+        saveState();
+      } else {
+        toast(`Connexion réussie, ${prof.full_name} !`, 'success');
+        saveState(); renderAll();
+      }
     }
   } catch (err) {
     const rawMsg = String(err && err.message || '');
@@ -3576,6 +3739,11 @@ function updateMpQuery(val) {
 }
 
 function bookWithAgency(agencyId) {
+  if (!state.session || state.session.isGuest || !state.session.userId) {
+    try {
+      localStorage.setItem('iflog_pending_agency_v1', JSON.stringify({ agencyId, action: 'book' }));
+    } catch (e) {}
+  }
   if (!requireAuth('réserver un colis auprès de ce transitaire', 'client')) return;
   state.selectedAgencyId = agencyId;
   closeSheet();
@@ -3636,9 +3804,14 @@ function openAgencySheet(agencyId) {
               <span class="text-emerald-300 font-semibold">${esc(a.deliveryRate)} livrés</span>
             </div>
           </div>
-          <button onclick="toggleFavorite('${a.id}', true)" class="p-2 rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 transition shrink-0" title="Favori">
-            <i data-lucide="heart" class="w-4 h-4 ${(state.favoriteAgencies||[]).includes(a.id) ? 'text-rose-400 fill-current' : 'text-white'}"></i>
-          </button>
+          <div class="flex flex-col gap-1.5 shrink-0">
+            <button type="button" onclick="toggleFavorite('${a.id}', true)" class="p-2 rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 transition" title="Favori" aria-label="Favori">
+              <i data-lucide="heart" class="w-4 h-4 ${(state.favoriteAgencies||[]).includes(a.id) ? 'text-rose-400 fill-current' : 'text-white'}"></i>
+            </button>
+            <button type="button" onclick="openAgencyShareSheet('${a.id}')" class="p-2 rounded-xl border border-white/15 bg-white/10 text-white hover:bg-white/20 transition" title="Partager ce transitaire" aria-label="Partager">
+              <i data-lucide="share-2" class="w-4 h-4 text-white"></i>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -6439,9 +6612,14 @@ function renderForwarderAgency() {
             <h2 class="font-display text-base font-extrabold leading-tight truncate">${esc(ag.name || 'Mon Agence')}</h2>
             <div class="text-[11px] text-white/80 mt-0.5 truncate">${esc(ag.city || '')}${ag.city && ag.country ? ', ' : ''}${esc(ag.country || '')}</div>
           </div>
-          <button type="button" onclick="state.agencySubTab='profile'; saveState(); renderAll();" class="px-2.5 py-1.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-bold shrink-0">
-            Éditer
-          </button>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" onclick="openAgencyShareSheet('${esc(ag.id || '')}')" class="px-2.5 py-1.5 rounded-full bg-white text-[#0f2532] hover:bg-slate-100 text-[10px] font-bold inline-flex items-center gap-1 shadow-sm transition active:scale-95" title="Partager mon profil">
+              <i data-lucide="share-2" class="w-3 h-3 text-[#ee813c]"></i> Partager
+            </button>
+            <button type="button" onclick="state.agencySubTab='profile'; saveState(); renderAll();" class="px-2.5 py-1.5 rounded-full bg-white/20 hover:bg-white/30 text-[10px] font-bold">
+              Éditer
+            </button>
+          </div>
         </div>
         <div class="relative grid grid-cols-4 gap-2 mt-4 pt-3 border-t border-white/20 text-center">
           <div><div class="font-display font-extrabold text-sm">${(state.parcels || []).length}</div><div class="text-[9.5px] text-white/75">Colis</div></div>
