@@ -1,10 +1,10 @@
-const CACHE_NAME = 'iflog-pwa-v59';
+const CACHE_NAME = 'iflog-pwa-v60';
 const APP_SHELL = [
   './',
   './index.html',
-  './manifest.json',
-  './icon-192.png',
-  './icon-512.png'
+  './manifest.json?v=60',
+  './icon-192-v60.png',
+  './icon-512-v60.png'
 ];
 
 self.addEventListener('install', (event) => {
@@ -67,8 +67,8 @@ self.addEventListener('push', (event) => {
   event.waitUntil(
     self.registration.showNotification(payload.title || 'IFLOG', {
       body: payload.body || '',
-      icon: './icon-192.png',
-      badge: './icon-192.png',
+      icon: './icon-192-v60.png',
+      badge: './icon-192-v60.png',
       vibrate: [200, 100, 200],
       renotify: true,
       tag: 'iflog-push-' + Date.now(),
