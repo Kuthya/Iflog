@@ -224,6 +224,96 @@
       border-color: #ee813c !important;
       animation: cardPulseHighlight 1.6s ease-out 2;
     }
+
+    /* ===== AGENCY-ONLY DESKTOP WORKSPACE (>= 1024px) ===== */
+    @media (min-width: 1024px) {
+      body.agency-desktop-mode {
+        display: block !important;
+        padding: 0 !important;
+        background: #F1F1F1 !important;
+        overflow: hidden !important;
+      }
+      body.agency-desktop-mode #app-root {
+        width: 100% !important;
+        max-width: 100% !important;
+        height: 100vh !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        flex-direction: row !important;
+        background: #F1F1F1 !important;
+      }
+      body.agency-desktop-mode #desktop-agency-sidebar {
+        display: flex !important;
+        width: 260px;
+        flex-shrink: 0;
+        height: 100vh;
+        flex-direction: column;
+        background: #0f2532;
+        color: #FFFFFF;
+        padding: 20px 16px;
+        overflow-y: auto;
+        border-right: 1px solid rgba(255, 255, 255, 0.08);
+      }
+      body.agency-desktop-mode #app-header {
+        padding: 16px 32px !important;
+        background: #FFFFFF !important;
+        border-bottom: 1px solid #e2e8f0;
+      }
+      body.agency-desktop-mode #screen {
+        padding-bottom: 40px !important;
+      }
+      body.agency-desktop-mode #screen > div {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 24px 32px 40px !important;
+      }
+      body.agency-desktop-mode #bottom-nav-wrap {
+        display: none !important;
+      }
+      /* Make Agency card lists flow cleanly in 2 columns on desktop */
+      body.agency-desktop-mode #screen .space-y-3:has(> .card-ui:nth-child(2)) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px;
+      }
+      body.agency-desktop-mode #screen .space-y-3:has(> .card-ui:nth-child(2)) > * {
+        margin-top: 0 !important;
+      }
+      body.agency-desktop-mode #screen .space-y-2\.5:has(> .card-ui:nth-child(2)) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+      }
+      body.agency-desktop-mode #screen .space-y-2\.5:has(> .card-ui:nth-child(2)) > * {
+        margin-top: 0 !important;
+      }
+      /* Centered modal dialogs instead of bottom sheets on desktop */
+      body.agency-desktop-mode #sheet-root,
+      body.agency-desktop-mode #auth-recovery-modal {
+        align-items: center !important;
+        padding: 24px !important;
+      }
+      body.agency-desktop-mode #sheet-root > div,
+      body.agency-desktop-mode #auth-recovery-modal > div {
+        max-width: 560px !important;
+        width: 100% !important;
+        border-radius: 1.75rem !important;
+        max-height: 86vh !important;
+      }
+      body.agency-desktop-mode #toast-box {
+        left: auto !important;
+        right: 28px !important;
+        top: 84px !important;
+        width: 340px !important;
+      }
+      /* Keep Scanner viewfinder comfortable height on desktop */
+      body.agency-desktop-mode #sm-live-box {
+        max-width: 540px;
+        margin-left: auto;
+        margin-right: auto;
+      }
+    }
   </style>
   <link rel="icon" type="image/png" href="./icon-192.png" />
   <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
@@ -251,6 +341,12 @@
     <!-- AUTH / WELCOME SCREEN (Strictly separates Client & Forwarder) -->
     <div id="auth-screen" class="absolute inset-0 z-50 flex flex-col justify-between bg-[#F1F1F1] text-[#0f2532] p-6 overflow-y-auto scrollbar-none"></div>
 
+    <!-- Desktop Agency Sidebar (visible ONLY for forwarders on >= 1024px) -->
+    <aside id="desktop-agency-sidebar" class="hidden" aria-label="Navigation agence"></aside>
+
+    <!-- Main Column (full-width on mobile & client, right pane on desktop agency) -->
+    <div id="app-main-col" class="flex-1 flex flex-col min-w-0 h-full overflow-hidden relative">
+
     <!-- Minimalist Airy Header (NO visible bar, NO IFLOG logo, just Bonjour + Bell) -->
     <header id="app-header" class="px-5 pt-5 pb-2 shrink-0 z-20 bg-[#F1F1F1]">
       <div class="flex items-center justify-between gap-3">
@@ -277,9 +373,10 @@
     <main id="screen" class="flex-1 overflow-y-auto scrollbar-none pb-28 fade-up"></main>
 
     <!-- Modern Floating Pill Bottom Navigation -->
-    <div class="absolute bottom-3.5 left-4 right-4 z-20 pointer-events-none">
+    <div id="bottom-nav-wrap" class="absolute bottom-3.5 left-4 right-4 z-20 pointer-events-none">
       <nav id="bottom-nav" class="pointer-events-auto floating-nav rounded-full px-2.5 py-2 flex items-center justify-around"></nav>
     </div>
+    </div> <!-- /#app-main-col -->
 
     <!-- Bottom Sheet / Modal -->
     <div id="sheet-root" class="absolute inset-0 bg-[#0a1922]/65 backdrop-blur-[3px] z-40 hidden items-end justify-center" onclick="if(event.target===this) closeSheet()">
@@ -2984,11 +3081,133 @@ function setTab(tab) {
 }
 
 // ---------- RENDER SHELL ----------
+
+// ---------- DESKTOP AGENCY SIDEBAR & PWA INSTALL ----------
+let deferredPwaPrompt = null;
+let pwaIsInstalled = false;
+try {
+  pwaIsInstalled = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+} catch (e) {}
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredPwaPrompt = e;
+  if (typeof renderDesktopAgencySidebar === 'function' && state && state.session && state.session.role === 'forwarder') {
+    renderDesktopAgencySidebar();
+    if (window.lucide) lucide.createIcons();
+  }
+});
+
+window.addEventListener('appinstalled', () => {
+  deferredPwaPrompt = null;
+  pwaIsInstalled = true;
+  toast('IFLOG installé sur votre bureau !', 'success');
+  if (typeof renderDesktopAgencySidebar === 'function') renderDesktopAgencySidebar();
+});
+
+async function triggerDesktopPwaInstall() {
+  if (pwaIsInstalled) {
+    toast('IFLOG est déjà installé sur votre appareil.', 'info');
+    return;
+  }
+  if (deferredPwaPrompt) {
+    deferredPwaPrompt.prompt();
+    try {
+      const choice = await deferredPwaPrompt.userChoice;
+      if (choice && choice.outcome === 'accepted') {
+        toast('Installation en cours sur votre bureau...', 'success');
+      }
+    } catch (e) {}
+    deferredPwaPrompt = null;
+    renderDesktopAgencySidebar();
+    if (window.lucide) lucide.createIcons();
+    return;
+  }
+  toast("Sur Chrome ou Edge, cliquez sur l'icône d'installation à droite de la barre d'adresse pour ajouter IFLOG au bureau.", 'info');
+}
+
+function renderDesktopAgencySidebar() {
+  const sb = document.getElementById('desktop-agency-sidebar');
+  if (!sb) return;
+  if (!state.session || state.session.role !== 'forwarder') {
+    document.body.classList.remove('agency-desktop-mode');
+    sb.innerHTML = '';
+    return;
+  }
+  document.body.classList.add('agency-desktop-mode');
+
+  const isEmp = !!state.session.isEmployee;
+  const ag = getMyForwarderAgency() || { name: state.session.agencyName || 'Mon Agence', brandColor: '#ee813c' };
+  const brand = getAgencyBrandColor(ag);
+  const roleLabel = isEmp ? (state.session.jobTitle || 'Employé') : "Responsable d'agence";
+  const pendingRes = (state.reservations || []).filter(r => r.status === 'En attente').length;
+  const parcelCount = (state.parcels || []).length;
+
+  const navItems = [
+    { id: 'scanner', icon: 'scan-barcode', label: 'Scanner', accent: true },
+    { id: 'reservations', icon: 'calendar-check', label: 'Réservations', count: pendingRes },
+    { id: 'parcels', icon: 'package', label: 'Colis', count: parcelCount },
+    isEmp
+      ? { id: 'emp_profile', icon: 'circle-user-round', label: 'Mon profil' }
+      : { id: 'agency', icon: 'building-2', label: 'Mon agence' }
+  ];
+
+  sb.innerHTML = `
+    <div class="flex items-center gap-3 px-1 pb-5 border-b border-white/10">
+      <div class="w-11 h-11 rounded-2xl overflow-hidden flex items-center justify-center text-white font-display font-extrabold text-sm shrink-0 shadow-md" style="background:${esc(brand)};">
+        ${ag.logoUrl ? `<img src="${esc(ag.logoUrl)}" alt="${esc(ag.name || 'Agence')}" class="w-full h-full object-cover" />` : esc(initials(ag.name || 'AG'))}
+      </div>
+      <div class="min-w-0 flex-1">
+        <div class="font-display font-extrabold text-sm text-white truncate">${esc(ag.name || 'Mon Agence')}</div>
+        <div class="text-[11px] text-slate-300/80 truncate mt-0.5">${esc(roleLabel)}</div>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/5 border border-white/10 mt-4 text-[11px] font-semibold">
+      <span class="w-2 h-2 rounded-full ${state.offline ? 'bg-[#ee813c]' : 'bg-emerald-400'}"></span>
+      <span class="text-slate-200 truncate">${state.offline ? 'Mode hors ligne' : 'Synchronisé en direct'}</span>
+    </div>
+
+    <div class="mt-5 space-y-1.5 flex-1">
+      <div class="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Espace de gestion</div>
+      ${navItems.map(item => {
+        const active = state.tab === item.id;
+        return `
+          <button type="button" onclick="setTab('${item.id}')" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] font-bold transition ${active ? (item.accent ? 'bg-[#ee813c] text-white shadow-lg shadow-[#ee813c]/25' : 'bg-white/15 text-white') : 'text-slate-300 hover:bg-white/10 hover:text-white'}">
+            <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+            <span class="flex-1 text-left truncate">${esc(item.label)}</span>
+            ${item.count ? `<span class="min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold flex items-center justify-center ${active ? 'bg-white text-[#0f2532]' : 'bg-[#ee813c] text-white'}">${item.count}</span>` : ''}
+          </button>`;
+      }).join('')}
+    </div>
+
+    <div class="pt-4 mt-4 border-t border-white/10 space-y-2">
+      ${!isEmp && ag.id ? `
+        <button type="button" onclick="openAgencyShareSheet('${esc(ag.id)}')" class="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold transition">
+          <i data-lucide="share-2" class="w-4 h-4 text-[#ee813c]"></i>
+          <span class="truncate">Partager mon profil</span>
+        </button>
+      ` : ''}
+      ${!pwaIsInstalled ? `
+        <button type="button" onclick="triggerDesktopPwaInstall()" class="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#ee813c]/15 hover:bg-[#ee813c]/25 border border-[#ee813c]/40 text-[#ffb281] text-xs font-bold transition">
+          <i data-lucide="monitor-down" class="w-4 h-4 text-[#ee813c]"></i>
+          <span class="truncate">Installer sur le bureau</span>
+        </button>
+      ` : ''}
+      <button type="button" onclick="logout()" class="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-rose-300 hover:bg-rose-500/15 text-xs font-bold transition">
+        <i data-lucide="log-out" class="w-4 h-4"></i>
+        <span>Se déconnecter</span>
+      </button>
+    </div>
+  `;
+}
+
 function renderAll() {
   applyTheme();
   renderAuthScreen();
 
   if (!state.session) {
+    document.body.classList.remove('agency-desktop-mode');
     if (window.lucide) lucide.createIcons();
     return;
   }
@@ -3098,6 +3317,7 @@ function renderAll() {
       </button>`;
   }).join('');
 
+  renderDesktopAgencySidebar();
   const s = document.getElementById('screen');
   if (isClient) {
     if (state.tab === 'home') s.innerHTML = renderClientHome();
