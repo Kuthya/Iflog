@@ -314,6 +314,75 @@
         margin-left: auto;
         margin-right: auto;
       }
+
+      /* ===== FULL-SCREEN DESKTOP AUTH & ONBOARDING (>= 1024px) ===== */
+      body.auth-desktop-mode {
+        display: block !important;
+        padding: 0 !important;
+        background: #F1F1F1 !important;
+        overflow: hidden !important;
+      }
+      body.auth-desktop-mode #app-root {
+        width: 100% !important;
+        max-width: 100% !important;
+        height: 100vh !important;
+        border: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        background: #F1F1F1 !important;
+      }
+      body.auth-desktop-mode #auth-screen {
+        padding: 32px 48px !important;
+        align-items: center !important;
+      }
+      body.auth-desktop-mode #auth-screen > div {
+        width: 100% !important;
+        max-width: 820px !important;
+        margin: 0 auto !important;
+      }
+      body.auth-desktop-mode #auth-screen .auth-role-grid {
+        display: grid !important;
+        grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+        gap: 18px !important;
+      }
+      body.auth-desktop-mode #auth-screen .auth-role-grid > * {
+        margin-top: 0 !important;
+      }
+      body.auth-desktop-mode #auth-screen .auth-form-card {
+        max-width: 480px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        width: 100% !important;
+        padding: 28px 32px !important;
+      }
+      body.auth-desktop-mode #auth-screen .auth-topbar {
+        max-width: 480px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        width: 100% !important;
+      }
+      body.auth-desktop-mode #auth-screen .auth-intro-box {
+        max-width: 560px !important;
+        margin-left: auto !important;
+        margin-right: auto !important;
+        width: 100% !important;
+      }
+      body.auth-desktop-mode #auth-recovery-modal {
+        align-items: center !important;
+        padding: 24px !important;
+      }
+      body.auth-desktop-mode #auth-recovery-modal > div {
+        max-width: 480px !important;
+        width: 100% !important;
+        border-radius: 1.75rem !important;
+        max-height: 86vh !important;
+      }
+      body.auth-desktop-mode #toast-box {
+        left: auto !important;
+        right: 28px !important;
+        top: 28px !important;
+        width: 340px !important;
+      }
     }
   </style>
   <link rel="icon" type="image/png" href="./icon-192-v60.png" />
@@ -1649,7 +1718,7 @@ function renderAuthScreen() {
             </h1>
           </div>
 
-          <div class="relative w-full space-y-3.5">
+          <div class="relative w-full space-y-3.5 auth-role-grid">
             <button onclick="startRoleOnboarding('client')" class="w-full text-left p-4.5 p-4 rounded-[1.75rem] bg-white border border-slate-200/70 text-[#0f2532] shadow-[0_12px_32px_-12px_rgba(15,37,50,0.14)] hover:-translate-y-0.5 hover:border-[#ee813c]/40 active:scale-[0.98] transition-all flex items-center gap-4 group">
               <div class="w-13 h-13 w-12 h-12 rounded-2xl bg-[#ee813c]/12 text-[#ee813c] flex items-center justify-center shrink-0 group-hover:scale-105 transition">
                 <i data-lucide="shopping-bag" class="w-6 h-6"></i>
@@ -1760,7 +1829,7 @@ function renderAuthScreen() {
     const isLast = state.authSlide === slides.length - 1;
 
     el.innerHTML = `
-      <div class="flex-1 flex flex-col justify-between py-2 relative">
+      <div class="flex-1 flex flex-col justify-between py-2 relative auth-intro-box">
         <div class="pointer-events-none absolute top-16 left-1/2 -translate-x-1/2 w-64 h-64 rounded-full bg-[#ee813c]/12 blur-3xl"></div>
 
         <div class="relative flex items-center justify-between">
@@ -1816,7 +1885,7 @@ function renderAuthScreen() {
     <div class="flex-1 flex flex-col justify-between py-2 relative">
       <div class="pointer-events-none absolute -top-20 right-0 w-64 h-64 rounded-full bg-[#ee813c]/12 blur-3xl"></div>
 
-      <div class="relative flex items-center justify-between mb-4">
+      <div class="relative flex items-center justify-between mb-4 auth-topbar">
         <button onclick="state.authStep='choose'; renderAll();" class="inline-flex items-center gap-1.5 text-xs font-bold text-[#0f2532] bg-white border border-slate-200/80 shadow-sm px-3.5 py-2 rounded-full hover:bg-slate-50 transition">
           <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Changer
         </button>
@@ -1829,7 +1898,7 @@ function renderAuthScreen() {
       </div>
 
       <!-- Elevated Auth Card -->
-      <div class="relative bg-white text-[#0f2532] rounded-[2rem] p-5 border border-slate-200/70 shadow-[0_18px_40px_-16px_rgba(15,37,50,0.14)] my-auto fade-up">
+      <div class="relative bg-white text-[#0f2532] rounded-[2rem] p-5 border border-slate-200/70 shadow-[0_18px_40px_-16px_rgba(15,37,50,0.14)] my-auto fade-up auth-form-card">
         <div class="mb-5">
           <h2 class="font-display text-[22px] font-extrabold tracking-tight text-[#0f2532]">
             ${isReg ? (isClient ? 'Créer un compte' : 'Inscrire mon agence') : 'Bon retour 👋'}
@@ -3093,7 +3162,7 @@ try {
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredPwaPrompt = e;
-  if (typeof renderDesktopAgencySidebar === 'function' && state && state.session && state.session.role === 'forwarder') {
+  if (typeof renderDesktopAgencySidebar === 'function' && state && state.session) {
     renderDesktopAgencySidebar();
     if (window.lucide) lucide.createIcons();
   }
@@ -3130,13 +3199,83 @@ async function triggerDesktopPwaInstall() {
 function renderDesktopAgencySidebar() {
   const sb = document.getElementById('desktop-agency-sidebar');
   if (!sb) return;
-  if (!state.session || state.session.role !== 'forwarder') {
+  if (!state.session) {
     document.body.classList.remove('agency-desktop-mode');
     sb.innerHTML = '';
     return;
   }
   document.body.classList.add('agency-desktop-mode');
 
+  // ===== CLIENT DESKTOP SIDEBAR (logged-in & guest) =====
+  if (state.session.role === 'client') {
+    const isGuest = !!state.session.isGuest;
+    const cp = state.clientProfile || {};
+    const fullName = state.session.name || (isGuest ? 'Visiteur' : 'Client');
+    const loc = (cp.city || cp.country) ? `${cp.city || ''}${cp.city && cp.country ? ', ' : ''}${cp.country || ''}` : 'Espace client';
+    const subLabel = isGuest ? 'Mode visiteur · Navigation libre' : loc;
+    const parcelCount = isGuest ? 0 : (state.parcels || []).length;
+
+    const clientNav = [
+      { id: 'home', icon: 'home', label: 'Accueil' },
+      { id: 'marketplace', icon: 'store', label: 'Transitaires' },
+      { id: 'my_parcels', icon: 'package', label: 'Mes colis', count: parcelCount },
+      { id: 'book', icon: 'calendar-plus', label: 'Réserver', accent: true },
+      { id: 'my_iflog', icon: 'circle-user-round', label: 'Mon profil' }
+    ];
+
+    sb.innerHTML = `
+      <div class="flex items-center gap-3 px-1 pb-5 border-b border-white/10">
+        <img src="./icon-192-v60.png" alt="IFLOG" class="w-11 h-11 rounded-2xl shrink-0 shadow-md object-cover" />
+        <div class="min-w-0 flex-1">
+          <div class="font-display font-extrabold text-sm text-white truncate">${esc(fullName)}</div>
+          <div class="text-[11px] text-slate-300/80 truncate mt-0.5">${esc(subLabel)}</div>
+        </div>
+      </div>
+
+      <div class="flex items-center gap-2 px-3 py-2 rounded-xl bg-white/5 border border-white/10 mt-4 text-[11px] font-semibold">
+        <span class="w-2 h-2 rounded-full ${isGuest ? 'bg-[#ee813c]' : 'bg-emerald-400'}"></span>
+        <span class="text-slate-200 truncate">${isGuest ? 'Visiteur · Aperçu libre' : 'Synchronisé en direct'}</span>
+      </div>
+
+      <div class="mt-5 space-y-1.5 flex-1">
+        <div class="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">Espace client</div>
+        ${clientNav.map(item => {
+          const active = state.tab === item.id;
+          return `
+            <button type="button" onclick="setTab('${item.id}')" class="w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-[13px] font-bold transition ${active ? (item.accent ? 'bg-[#ee813c] text-white shadow-lg shadow-[#ee813c]/25' : 'bg-white/15 text-white') : (item.accent ? 'bg-[#ee813c]/15 text-[#ffb281] hover:bg-[#ee813c] hover:text-white' : 'text-slate-300 hover:bg-white/10 hover:text-white')}">
+              <i data-lucide="${item.icon}" class="w-4 h-4 shrink-0"></i>
+              <span class="flex-1 text-left truncate">${esc(item.label)}</span>
+              ${item.count ? `<span class="min-w-[20px] h-5 px-1.5 rounded-full text-[10px] font-extrabold flex items-center justify-center ${active ? 'bg-white text-[#0f2532]' : 'bg-[#ee813c] text-white'}">${item.count}</span>` : ''}
+            </button>`;
+        }).join('')}
+      </div>
+
+      <div class="pt-4 mt-4 border-t border-white/10 space-y-2">
+        ${!pwaIsInstalled ? `
+          <button type="button" onclick="triggerDesktopPwaInstall()" class="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl bg-[#ee813c]/15 hover:bg-[#ee813c]/25 border border-[#ee813c]/40 text-[#ffb281] text-xs font-bold transition">
+            <i data-lucide="monitor-down" class="w-4 h-4 text-[#ee813c]"></i>
+            <span class="truncate">Installer sur le bureau</span>
+          </button>
+        ` : ''}
+        ${isGuest ? `
+          <button type="button" onclick="openAuthFromGuest('register', 'client')" class="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-[#ee813c] hover:bg-[#d96e2a] text-white text-xs font-bold shadow-sm transition">
+            <span>S'inscrire gratuitement</span>
+          </button>
+          <button type="button" onclick="openAuthFromGuest('login', 'client')" class="w-full flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200 text-xs font-bold transition">
+            <span>Se connecter</span>
+          </button>
+        ` : `
+          <button type="button" onclick="logout()" class="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-rose-300 hover:bg-rose-500/15 text-xs font-bold transition">
+            <i data-lucide="log-out" class="w-4 h-4"></i>
+            <span>Se déconnecter</span>
+          </button>
+        `}
+      </div>
+    `;
+    return;
+  }
+
+  // ===== FORWARDER / AGENCY DESKTOP SIDEBAR =====
   const isEmp = !!state.session.isEmployee;
   const ag = getMyForwarderAgency() || { name: state.session.agencyName || 'Mon Agence', brandColor: '#ee813c' };
   const brand = getAgencyBrandColor(ag);
@@ -3209,9 +3348,11 @@ function renderAll() {
 
   if (!state.session) {
     document.body.classList.remove('agency-desktop-mode');
+    document.body.classList.add('auth-desktop-mode');
     if (window.lucide) lucide.createIcons();
     return;
   }
+  document.body.classList.remove('auth-desktop-mode');
 
   const isClient = state.session.role === 'client';
   const fullName = state.session.name || (isClient ? 'Client' : 'Transitaire');
