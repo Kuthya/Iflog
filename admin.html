@@ -133,7 +133,15 @@ const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
 
 const A = {
   user: null,
-  tab: 'agencies',
+  tab: (() => {
+    try {
+      const h = decodeURIComponent(String(window.location.hash || '').replace(/^#/, ''));
+      if (['agencies', 'clients', 'parcels', 'reservations', 'reviews'].includes(h)) return h;
+      const saved = localStorage.getItem('iflog_admin_tab_v1');
+      if (['agencies', 'clients', 'parcels', 'reservations', 'reviews'].includes(saved)) return saved;
+    } catch (e) {}
+    return 'agencies';
+  })(),
   query: '',
   agencyFilter: 'all',
   loading: false,
@@ -313,6 +321,10 @@ async function deleteReview(id) {
 function setTab(t) {
   A.tab = t;
   A.query = '';
+  try {
+    localStorage.setItem('iflog_admin_tab_v1', t);
+    history.replaceState(null, '', window.location.pathname + window.location.search + '#' + encodeURIComponent(t));
+  } catch (e) {}
   renderDashboard();
 }
 
