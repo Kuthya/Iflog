@@ -1,4 +1,4 @@
-const CACHE_NAME = 'iflog-pwa-v63';
+const CACHE_NAME = 'iflog-pwa-v64';
 const APP_SHELL = [
   './',
   './index.html',
@@ -25,6 +25,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  if (event.request.url.includes('/admin')) return;
   event.respondWith(
     caches.match(event.request).then((cached) => {
       return cached || fetch(event.request).then((response) => {

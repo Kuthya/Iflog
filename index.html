@@ -3227,9 +3227,7 @@ function renderDesktopAgencySidebar() {
       { id: 'book', icon: 'calendar-plus', label: 'Réserver', accent: true },
       { id: 'my_iflog', icon: 'circle-user-round', label: 'Mon profil' }
     ];
-    if (state.session.isAdmin) {
-      clientNav.push({ id: 'admin', icon: 'shield-check', label: 'Admin IFLOG', adminBtn: true });
-    }
+
 
     sb.innerHTML = `
       <div class="flex items-center gap-3 px-1 pb-5 border-b border-white/10">
@@ -3299,9 +3297,7 @@ function renderDesktopAgencySidebar() {
       ? { id: 'emp_profile', icon: 'circle-user-round', label: 'Mon profil' }
       : { id: 'agency', icon: 'building-2', label: 'Mon agence' }
   ];
-  if (state.session.isAdmin) {
-    navItems.push({ id: 'admin', icon: 'shield-check', label: 'Admin IFLOG', adminBtn: true });
-  }
+
 
   sb.innerHTML = `
     <div class="flex items-center gap-3 px-1 pb-5 border-b border-white/10">
@@ -3784,7 +3780,7 @@ function renderAll() {
   const guestSignupBtnEl = document.getElementById('guest-signup-btn');
   const adminHeaderBtnEl = document.getElementById('admin-header-btn');
   if (adminHeaderBtnEl) {
-    if (state.session && !state.session.isGuest && state.session.isAdmin) {
+    if (false) {
       adminHeaderBtnEl.classList.remove('hidden');
       adminHeaderBtnEl.classList.add('inline-flex');
     } else {
